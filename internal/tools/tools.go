@@ -6,9 +6,11 @@
 //     never silently ignored.
 //   - Tools receive a ToolContext carrying the workspace jail; file tools
 //     cannot touch anything outside it.
-//   - There is intentionally no shell/exec tool in v1 (see
-//     research/ARCHITECTURE_DECISIONS.md, ADR-006). Capabilities are added
-//     one reviewed tool at a time.
+//   - File tools are jailed to the workspace. The shell tool
+//     (run_command, Phase 3) is opt-in only, allowlisted, timeout-bounded,
+//     and audit-logged; the CLI registers it only when shell_enabled is
+//     set (ADR-011 supersedes ADR-006's blanket no-shell rule for v1).
+//     Capabilities are added one reviewed tool at a time.
 package tools
 
 import (
@@ -26,6 +28,10 @@ type ToolContext struct {
 	Context   context.Context
 	Jail      *security.Jail
 	Workspace string
+	// Audit is the append-only audit logger for privileged tools
+	// (run_command). Nil means auditing is unavailable; such tools must
+	// fail closed rather than execute unaudited.
+	Audit *security.AuditLogger
 }
 
 // Tool is a single capability the model can request.

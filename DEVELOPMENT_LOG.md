@@ -139,3 +139,69 @@ $ sh scripts/check.sh                   gofmt/vet/test/build + JSON & SQLite smo
 Note: during this milestone, parallel same-file edits occasionally clobbered
 each other (caught by `go vet`); fixes were reapplied sequentially/wholesale
 and are covered by the regression tests above.
+
+## 2026-12-28 — Phase 3: audited shell tool (ADR-011) + repo-map context
+
+**`run_command` (`internal/tools/run_command.go`).** Opt-in only: the CLI
+registers it only when `shell_enabled`/`--shell` is set, and the tool
+re-checks its policy in-process. Explicit argv executed directly (no shell
+interpretation), bare program names only, resolved binary must be outside
+the workspace, absolute-path arguments denied for every program. Built-in
+policies: `go` (build|vet|test|fmt|list only; `-exec`/`-toolexec`/`-mod=mod`
+denied; `-o` must stay in-workspace), `gofmt` (path args jailed), `git`
+(status|diff|log|show|branch|rev-parse|ls-files; branch-mutating flags and
+`--output`/`--ext-diff`/`--textconv` denied). Extra programs only via
+validated `shell_allowlist`. Execution: jailed cwd (optional `cwd` arg),
+stdin /dev/null, sanitized env (GIT_DIR/LD_* stripped; go pinned to
+GOTOOLCHAIN=local/GOPROXY=off/-mod=readonly), timeout default 60s cap 600s
+with Unix process-group kill, 64 KiB retained-output cap with byte counting.
+Non-zero exits are observations; start failures are tool errors.
+
+**Audit (`internal/security/audit.go`).** Append-only JSONL (0600) via
+`AuditLogger` in `ToolContext` (wired from `Agent.Audit`). Every invocation,
+allowed or denied, is recorded (argv per-element truncated + secret-redacted,
+cwd, exit code, duration, output bytes). No logger ⇒ the tool refuses to
+execute (fail-closed, unit-tested incl. through the agent loop); config
+validation requires `shell_audit_path` when shell is enabled (verified via
+config file: exit 1 with a clear message; note empty *env* values follow the
+existing config convention of "unset", so the mandatory-audit default
+applies). Doctor prints shell state; `--shell-allowlist` flag and
+`AGENT_GO_SHELL_*` env vars added.
+
+**Bugs caught by tests this milestone:** (1) the output-cap test showed the
+echoed `$ argv` header itself bypassing the 64 KiB cap via a giant argument
+— header now truncated to 500 runes, audit argv elements to 512; the test
+now also generates oversized output via `printf %100000s` (a single 200 KB
+argument exceeds MAX_ARG_STRLEN and cannot exec); (2) exec start-failures
+(E2BIG etc.) were reported as exit_code=-1 observations — now tool errors;
+(3) audit-log test caught `-token=...` / `--password value` forms leaking
+through redaction — patterns strengthened (bare `token` key + flag-value
+forms), with regression tests.
+
+**Repo-map context (`internal/contextpack/repomap.go`).** One walk per run
+(skip VCS/vendor/build/cache dirs; 5000-file and 256 KiB caps), files ranked
+by declaration count, rendered as `path (N lines): decls` within
+`repo_map_max_runes` (default 4000, 0 disables) with truncation reported in
+a footer. Injected into the task message as a labelled hint to verify with
+read/search tools. Extractors: Go package/type/func/const/var, Python
+class/def, Markdown headings, generic fn/class for other source types.
+
+Verified results (this sandbox, `GOTOOLCHAIN=local`, offline via module cache):
+
+```
+$ CGO_ENABLED=1 go test ./...    ok — 101 tests (Phase 2: 52), no FAIL/SKIP
+$ CGO_ENABLED=0 go test ./...    ok — 97 tests (4 SQLite-only tests excluded)
+$ go vet ./...                   clean in both CGO modes
+$ agent-go doctor (shell on)     shell tool: enabled=true allowlist=[make echo] ...
+$ agent-go run --shell (mock)    exit 0, verified:true (no run_command call made by mock brain;
+                                 real executions are covered by unit/integration tests:
+                                 go vet/build -o, git status, gofmt -l, sleep timeout kill,
+                                 printf output cap, 19 denial cases all audit-logged)
+$ agent-go run (shell_enabled, audit path "" in JSON config)   exit 1, validation error
+$ sh scripts/check.sh            gofmt/vet/test/build + smokes (incl. --shell wiring)
+```
+
+Note: parallel same-file edits again clobbered each other during this
+milestone (caught immediately by `go vet`); wiring edits were then applied
+with a single sequential patch script. The shell tool remains off by
+default; ADR-006's caution still governs any future widening.

@@ -83,7 +83,14 @@ type Agent struct {
 	SystemPrompt    string
 	MaxIterations   int // <=0 means 8
 	MaxContextRunes int // <=0 means contextpack.DefaultMaxRunes
-	OnEvent         EventFunc
+	// RepoMapMaxRunes bounds the repo-map section added to the task
+	// prompt (0 = disabled, the default for library users; the CLI sets
+	// it from config).
+	RepoMapMaxRunes int
+	// Audit is passed to tools that require audit logging (run_command).
+	// Required when a shell tool is registered; nil otherwise.
+	Audit   *security.AuditLogger
+	OnEvent EventFunc
 }
 
 func (a *Agent) emit(typ, msg string) {
@@ -120,8 +127,13 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 		toolSpecs = a.Tools.Specs()
 	}
 
+	repoMap := ""
+	if a.RepoMapMaxRunes > 0 {
+		repoMap = contextpack.BuildRepoMap(a.Jail.Root(), a.RepoMapMaxRunes)
+	}
+
 	messages := []brain.Message{
-		{Role: brain.RoleUser, Content: a.taskMessage(ctx, task)},
+		{Role: brain.RoleUser, Content: a.taskMessage(ctx, task, repoMap)},
 	}
 	system := a.SystemPrompt
 	if system == "" {
@@ -188,6 +200,7 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 					Context:   ctx,
 					Jail:      a.Jail,
 					Workspace: tctxWorkspace,
+					Audit:     a.Audit,
 				}, call)
 			}
 			rec.DurationMs = time.Since(start).Milliseconds()
@@ -252,9 +265,13 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 	return res, nil
 }
 
-func (a *Agent) taskMessage(ctx context.Context, task string) string {
+func (a *Agent) taskMessage(ctx context.Context, task, repoMap string) string {
 	var b strings.Builder
 	b.WriteString(task)
+	if repoMap != "" {
+		b.WriteString("\n\n")
+		b.WriteString(repoMap)
+	}
 	if a.Memory != nil {
 		if eps, err := a.Memory.Recent(ctx, 3); err == nil && len(eps) > 0 {
 			b.WriteString("\n\nRecent similar past runs (may be stale; verify against the current workspace):")

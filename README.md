@@ -6,9 +6,11 @@ plan→act→observe cognition loop, workspace-jailed tools, episodic memory,
 independent verification, and security controls throughout.
 
 > **Status:** Phase 0 (research + architecture), Phase 1 (compiling minimal
-> runtime), and Phase 2 (SQLite memory; build+vet+test verification;
-> search/edit tools) complete. One external Go dependency (the SQLite
-> driver, ADR-010) — everything else is standard library. See `DEVELOPMENT_LOG.md` and `ARCHITECTURE.md`.
+> runtime), Phase 2 (SQLite memory; build+vet+test verification; search/edit
+> tools), and Phase 3 (opt-in audited `run_command` shell tool; repo-map
+> context) complete. One external Go dependency (the SQLite driver,
+> ADR-010) — everything else is standard library. See `DEVELOPMENT_LOG.md`
+> and `ARCHITECTURE.md`.
 
 ## Quickstart
 
@@ -53,7 +55,7 @@ Configuration: optional JSON file (`agent.json`, see
 
 ```
 task → bounded agent loop → brain gateway (mock | openai-compatible)
-                            → jailed tools (list/read/write files)
+                            → jailed tools (list/read/write/edit/search files; opt-in audited run_command)
                             → independent verification (go build)
                             → episodic memory (in-memory / JSON / SQLite)
 ```
@@ -98,12 +100,14 @@ instead of failing to compile.
 ## Roadmap
 
 Phase 2 (done): SQLite memory, build+vet+test verification, search/edit
-tools. Phase 3: audited shell tool (new ADR). Phase 4: eval harness with
+tools. Phase 3 (done): audited allowlisted shell tool + repo-map context. Phase 4: eval harness with
 held-out tasks. Phase 5: model tier routing. Details in `ARCHITECTURE.md`.
 
 ## Limitations (honest list)
 
-- File tools only (list/read/write/edit/search); no shell, network, or git tool yet.
+- Shell access is opt-in (`--shell` / `shell_enabled`, off by default): allowlisted
+  programs only (built-in go/gofmt/git policies + explicit user extras), no shell
+  interpretation, hard timeouts, mandatory audit log (ADR-011). Still no network tools.
 - Context management is budget-trimming only (no summarisation/retrieval yet).
 - Episodic memory backends: in-memory, JSON file, SQLite (by path suffix;
   SQLite needs a cgo build — see ADR-010).

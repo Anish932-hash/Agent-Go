@@ -108,7 +108,7 @@ Capability policy for v1 is **deny by default, add one tool at a time**:
 
 - Present: `list_files`, `read_file`, `write_file` — all jailed to the
   workspace, symlink-aware, size-capped, writes atomic.
-- Explicitly absent in v1: shell execution. Arbitrary shell is the largest
+- Shell execution is absent by default. Arbitrary shell is the largest
   risk multiplier and the hardest to make safe; it arrives later behind
   allowlists, timeouts, and audit logging (see ADR-006).
 - Every dispatch goes through the registry: unknown tool ⇒ error fed back
@@ -135,7 +135,7 @@ Agent-Go's rule: `verified=false` is a first-class, honest outcome. A
 |---|---|
 | Path traversal / symlink escape via tool args | `security.Jail`: lexical + symlink-resolved containment on every file op |
 | Secret leakage into logs/context | `security.RedactSecrets` on events, tool output, HTTP errors; keys only from env, never config/flags |
-| Prompt injection in repo files / memory | Recalled/read content is data, not instructions; tools remain jail-checked; no shell tool in v1 |
+| Prompt injection in repo files / memory | Recalled/read content is data, not instructions; tools remain jail-checked; shell tool opt-in/allowlisted/audited (ADR-011) |
 | Runaway loop (cost/hang) | Max iterations, per-call timeout at gateway, overall CLI timeout |
 | Malformed model output | JSON-validity check on tool args; errors become observations |
 | Supply chain | v1 has **zero** external Go dependencies (stdlib only); every future dep must pass review + pinning |
@@ -174,7 +174,7 @@ single place to add metering/rate-limit policy later.
    bounded loop, independent verification, honest memory.
 2. Stdlib-only v1. Every dependency deferred must justify itself against a
    measured need.
-3. Treat safety as architecture (jail, caps, redaction, no-shell), not as
+3. Treat safety as architecture (jail, caps, redaction, allowlist+audit), not as
    prompt wording.
 4. Ship an eval harness early (Phase 4) so later sophistication is chosen
    by data.

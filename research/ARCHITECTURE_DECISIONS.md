@@ -116,3 +116,60 @@ Cross-compiling to a target without a C toolchain still yields a working
 binary minus the SQLite backend. Swapping to the pure-Go driver later is a
 two-line change (driver import + `sqliteDriverName` in `sqlite.go`) plus
 `go.mod` — storage schema and all callers are unaffected.
+
+## ADR-011 — Opt-in audited shell tool (`run_command`) + repo-map context
+
+**Context:** ADR-006 banned shell execution in v1: arbitrary shell inherits
+the user's full environment and is the largest risk multiplier. By Phase 3
+the file-tool loop + independent verifier work, but the agent still cannot
+run the project's own commands itself — verification had to be host-side
+only. The research conclusion (RESEARCH.md §2/§6) is that the execution
+environment is the product: the answer is a capability with a cage, not a
+blanket ban or a blanket allow.
+**Decision:** Add `run_command` as an opt-in tool (registered only when
+`shell_enabled` / `--shell` is set; a defense-in-depth policy check inside
+the tool refuses execution even if it was registered anyway):
+
+- **No shell interpretation.** Explicit argv array, executed directly.
+  Pipes/redirection/globs are literal arguments. Bare program names only
+  (no path separators); the resolved binary must lie outside the workspace
+  (no workspace trojans).
+- **Allowlist by program + subcommand.** Built-ins: `go`
+  (build|vet|test|fmt|list; `-exec`/`-toolexec`/`-mod=mod` denied, `-o`
+  must stay in-workspace), `gofmt` (path arguments jailed), `git`
+  (status|diff|log|show|branch|rev-parse|ls-files; branch-mutating flags
+  and `--output`/`--ext-diff`/`--textconv` denied; global `-c`/`-C` are
+  unreachable since argv[1] must be the subcommand). Absolute-path
+  arguments are denied for every program. Users may add bare program
+  names via `shell_allowlist` (config-validated) — documented as
+  effectively arbitrary code execution inside the workspace.
+- **Sandboxed execution.** CWD jailed (optional jailed `cwd` argument),
+  stdin /dev/null, sanitized environment (GIT_DIR/LD_* overrides stripped;
+  `go` gets GOTOOLCHAIN=local, GOPROXY=off, -mod=readonly; `git` gets cat
+  pagers and no terminal prompts), hard timeout (default 60s, cap 600s,
+  process-group kill on Unix), 64 KiB retained-output cap with byte
+  counting. Non-zero exits are observations, not tool errors; start
+  failures are tool errors.
+- **Mandatory audit.** Every invocation — allowed or denied — appends a
+  redacted JSONL entry (per-argument truncated argv, cwd, exit code,
+  duration, output bytes) via `security.AuditLogger` to
+  `shell_audit_path` (0600 file). No logger configured ⇒ the tool refuses
+  to execute (fail-closed); config validation requires an audit path when
+  shell is enabled. An audit-write failure after execution is surfaced to
+  the model as an error including the output.
+
+**Repo-map context (same phase):** `contextpack.BuildRepoMap` walks the
+workspace once per run (skips VCS/vendor/build dirs; 5000-file/256KiB caps),
+ranks files by declaration count, and renders
+`path (N lines): decl, decl, …` within `repo_map_max_runes` (default 4000,
+0 disables), reporting any truncation in a footer. It is injected into the
+task message labelled as a hint to verify via read/search tools.
+
+**Consequences:** The agent can now run builds/tests/git itself under
+policy, and the audit log is the review surface for everything it executed.
+Residual risks, accepted knowingly: allowlisted `go test` executes
+workspace test code by design (same trust as a developer running tests);
+user-added allowlist programs widen the cage by explicit choice;
+process-group kill is Unix-only (non-Unix falls back to direct-child kill
+plus WaitDelay). Shell remains off by default, and ADR-006's caution still
+governs any future widening.

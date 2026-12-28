@@ -4,7 +4,9 @@ import "regexp"
 
 var secretPatterns = []*regexp.Regexp{
 	// key = value assignments for the usual suspects.
-	regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|secret|password|passwd|authorization)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)`),
+	regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd|authorization)\b(\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)`),
+	// --flag value forms (space-separated): --token abc123
+	regexp.MustCompile(`(?i)(--?[a-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|authorization)[a-z0-9_-]*\s+)(\S+)`),
 	// Bearer tokens.
 	regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._\-+/=]{8,}`),
 	// OpenAI-style keys (sk-...) and GitHub tokens.

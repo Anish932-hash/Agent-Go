@@ -75,12 +75,15 @@ Usage:
   agent-go doctor [--config agent.json]
   agent-go run --task "..." [--config agent.json] [--provider mock|openai]
                       [--model NAME] [--workspace DIR] [--max-iterations N]
-                      [--memory-path PATH] [--json] [--timeout 10m]
+                      [--memory-path PATH] [--shell] [--shell-allowlist LIST]
+                      [--json] [--timeout 10m]
 
 Environment:
   AGENT_GO_PROVIDER, AGENT_GO_MODEL, AGENT_GO_BASE_URL, AGENT_GO_WORKSPACE,
   AGENT_GO_MAX_ITERATIONS, AGENT_GO_MEMORY_PATH,
-  AGENT_GO_REQUEST_TIMEOUT_SECONDS, AGENT_GO_API_KEY (or OPENAI_API_KEY)
+  AGENT_GO_REQUEST_TIMEOUT_SECONDS, AGENT_GO_REPO_MAP_MAX_RUNES,
+  AGENT_GO_SHELL_ENABLED, AGENT_GO_SHELL_ALLOWLIST, AGENT_GO_SHELL_TIMEOUT_SECONDS,
+  AGENT_GO_SHELL_AUDIT_PATH, AGENT_GO_API_KEY (or OPENAI_API_KEY)
 
 Examples:
   agent-go run --provider mock --task "say hello"
@@ -146,6 +149,8 @@ func cmdDoctor(args []string) int {
 	fmt.Printf("max_iterations:  %d\n", cfg.MaxIterations)
 	fmt.Printf("memory_path:     %q\n", cfg.MemoryPath)
 	fmt.Printf("memory backend:  %s\n", memory.BackendName(cfg.MemoryPath))
+	fmt.Printf("repo_map_runes:  %d\n", cfg.RepoMapMaxRunes)
+	fmt.Printf("shell tool:      enabled=%v allowlist=%q timeout=%ds audit=%q\n", cfg.ShellEnabled, cfg.ShellAllowlist, cfg.ShellTimeoutSeconds, cfg.ShellAuditPath)
 	fmt.Printf("api_key:         %s\n", keyStatus())
 
 	ok := true
@@ -167,6 +172,38 @@ func cmdDoctor(args []string) int {
 	return 0
 }
 
+// buildRegistry wires the tool registry: file tools always; the audited
+// run_command shell tool only when shell_enabled (ADR-011).
+func buildRegistry(cfg config.Config) (*tools.Registry, error) {
+	reg := tools.DefaultRegistry()
+	if !cfg.ShellEnabled {
+		return reg, nil
+	}
+	tool := tools.RunCommandTool{Policy: tools.ShellPolicy{
+		Enabled:        true,
+		ExtraAllowlist: cfg.ShellAllowlist,
+		TimeoutSeconds: cfg.ShellTimeoutSeconds,
+	}}
+	if err := reg.Register(tool); err != nil {
+		return nil, err
+	}
+	return reg, nil
+}
+
+// openAuditLogger returns the run_command audit logger (workspace-relative
+// audit paths resolve under the workspace), or nil when the shell tool is
+// disabled.
+func openAuditLogger(cfg config.Config, jail *security.Jail) *security.AuditLogger {
+	if !cfg.ShellEnabled {
+		return nil
+	}
+	p := cfg.ShellAuditPath
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(jail.Root(), p)
+	}
+	return security.NewAuditLogger(p)
+}
+
 func cmdRun(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "path to config JSON (default: env/defaults)")
@@ -176,6 +213,8 @@ func cmdRun(args []string) int {
 	taskFlag := fs.String("task", "", "task for the agent (required)")
 	maxIterFlag := fs.Int("max-iterations", 0, "override max agent iterations")
 	memoryFlag := fs.String("memory-path", "", "override memory path (.json = JSON file, .db/.sqlite = SQLite)")
+	shellFlag := fs.Bool("shell", false, "enable the audited, allowlisted run_command tool (ADR-011)")
+	shellAllowFlag := fs.String("shell-allowlist", "", "comma-separated extra programs for run_command, e.g. make,echo")
 	jsonFlag := fs.Bool("json", false, "print the structured result as JSON")
 	timeoutFlag := fs.Duration("timeout", 10*time.Minute, "overall run timeout")
 	if err := fs.Parse(args); err != nil {
@@ -214,6 +253,14 @@ func cmdRun(args []string) int {
 	}
 	if *memoryFlag != "" {
 		cfg.MemoryPath = *memoryFlag
+	}
+	if *shellFlag {
+		cfg.ShellEnabled = true
+	}
+	for _, name := range strings.Split(*shellAllowFlag, ",") {
+		if n := strings.TrimSpace(name); n != "" {
+			cfg.ShellAllowlist = append(cfg.ShellAllowlist, n)
+		}
 	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "run: %v\n", err)
@@ -255,13 +302,21 @@ func cmdRun(args []string) int {
 		}
 	}
 
+	registry, err := buildRegistry(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "run: %v\n", err)
+		return 1
+	}
+
 	a := &agent.Agent{
-		Brain:         gw,
-		Tools:         tools.DefaultRegistry(),
-		Jail:          jail,
-		Memory:        mem,
-		Verifier:      verify.DefaultChain(),
-		MaxIterations: cfg.MaxIterations,
+		Brain:           gw,
+		Tools:           registry,
+		Jail:            jail,
+		Audit:           openAuditLogger(cfg, jail),
+		RepoMapMaxRunes: cfg.RepoMapMaxRunes,
+		Memory:          mem,
+		Verifier:        verify.DefaultChain(),
+		MaxIterations:   cfg.MaxIterations,
 		OnEvent: func(ev agent.Event) {
 			if !*jsonFlag {
 				fmt.Fprintf(os.Stderr, "[%s] %s: %s\n", ev.At.Format("15:04:05"), ev.Type, ev.Message)

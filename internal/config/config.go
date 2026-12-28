@@ -30,6 +30,22 @@ type Config struct {
 	RequestTimeoutSeconds int `json:"request_timeout_seconds"`
 	// MemoryPath is where episodic memory is persisted ("" = in-memory only).
 	MemoryPath string `json:"memory_path"`
+	// RepoMapMaxRunes bounds the repo-map section of the task prompt
+	// (0 = disabled; negative is invalid).
+	RepoMapMaxRunes int `json:"repo_map_max_runes"`
+	// ShellEnabled registers the audited run_command tool (ADR-011).
+	// Off by default: file tools only.
+	ShellEnabled bool `json:"shell_enabled"`
+	// ShellAllowlist lists extra bare program names (no paths) allowed
+	// for run_command beyond the built-in go/gofmt/git policies.
+	ShellAllowlist []string `json:"shell_allowlist"`
+	// ShellTimeoutSeconds is the default run_command timeout
+	// (0 = 60s; the tool hard-caps any invocation at 600s).
+	ShellTimeoutSeconds int `json:"shell_timeout_seconds"`
+	// ShellAuditPath is where run_command audit entries are appended
+	// (JSONL). Required when ShellEnabled; relative paths resolve under
+	// the workspace.
+	ShellAuditPath string `json:"shell_audit_path"`
 }
 
 // Defaults returns the built-in configuration.
@@ -41,6 +57,9 @@ func Defaults() Config {
 		MaxIterations:         8,
 		RequestTimeoutSeconds: 120,
 		MemoryPath:            ".agent-data/memory.json",
+		RepoMapMaxRunes:       4000,
+		ShellTimeoutSeconds:   60,
+		ShellAuditPath:        ".agent-data/audit.jsonl",
 	}
 }
 
@@ -101,6 +120,38 @@ func (c *Config) applyEnv() error {
 		}
 		c.RequestTimeoutSeconds = n
 	}
+	if v, ok := get("AGENT_GO_REPO_MAP_MAX_RUNES"); ok {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("config: AGENT_GO_REPO_MAP_MAX_RUNES=%q: %w", v, err)
+		}
+		c.RepoMapMaxRunes = n
+	}
+	if v, ok := get("AGENT_GO_SHELL_ENABLED"); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("config: AGENT_GO_SHELL_ENABLED=%q: %w", v, err)
+		}
+		c.ShellEnabled = b
+	}
+	if v, ok := get("AGENT_GO_SHELL_ALLOWLIST"); ok {
+		c.ShellAllowlist = nil
+		for _, name := range strings.Split(v, ",") {
+			if n := strings.TrimSpace(name); n != "" {
+				c.ShellAllowlist = append(c.ShellAllowlist, n)
+			}
+		}
+	}
+	if v, ok := get("AGENT_GO_SHELL_TIMEOUT_SECONDS"); ok {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("config: AGENT_GO_SHELL_TIMEOUT_SECONDS=%q: %w", v, err)
+		}
+		c.ShellTimeoutSeconds = n
+	}
+	if v, ok := get("AGENT_GO_SHELL_AUDIT_PATH"); ok {
+		c.ShellAuditPath = v
+	}
 	return nil
 }
 
@@ -117,6 +168,20 @@ func (c Config) Validate() error {
 	}
 	if c.MaxIterations < 1 {
 		return fmt.Errorf("config: max_iterations must be >= 1, got %d", c.MaxIterations)
+	}
+	if c.RepoMapMaxRunes < 0 {
+		return fmt.Errorf("config: repo_map_max_runes must be >= 0, got %d", c.RepoMapMaxRunes)
+	}
+	if c.ShellTimeoutSeconds < 0 || c.ShellTimeoutSeconds > 600 {
+		return fmt.Errorf("config: shell_timeout_seconds must be in [0, 600], got %d", c.ShellTimeoutSeconds)
+	}
+	for _, name := range c.ShellAllowlist {
+		if name == "" || strings.ContainsAny(name, "/\\ \t") {
+			return fmt.Errorf("config: shell_allowlist entry %q must be a bare program name (no paths or whitespace)", name)
+		}
+	}
+	if c.ShellEnabled && c.ShellAuditPath == "" {
+		return fmt.Errorf("config: shell_enabled requires shell_audit_path (run_command audit logging is mandatory)")
 	}
 	if c.RequestTimeoutSeconds < 1 {
 		c.RequestTimeoutSeconds = 120

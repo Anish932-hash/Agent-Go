@@ -205,3 +205,60 @@ Note: parallel same-file edits again clobbered each other during this
 milestone (caught immediately by `go vet`); wiring edits were then applied
 with a single sequential patch script. The shell tool remains off by
 default; ADR-006's caution still governs any future widening.
+
+## 2026-12-28 — Phase 4: held-out eval harness (`agent-go eval`, ADR-012)
+
+**Harness (`internal/eval`).** Tasks are data (JSON): `setup` files into a
+fresh temp workspace per task, `prompt`, machine-checkable `expect`
+(file_exists/file_contains/file_not_contains/command scored host-side with
+offline env), optional mock `script` (oracle responses). `RunAll` runs the
+normal agent per task (fresh memory, verifier chain, shell only for
+`requires_shell` tasks when enabled, audited in-workspace), isolates
+failures/panics per task, and reports measured iterations/tool calls/
+tokens/duration/verified + per-expectation results. Pass = error-free run
+AND all expectations pass. No currency cost — no pricing table exists, none
+invented. Strict task validation at parse time (unique ids, expectation
+shapes, script tool names).
+
+**Embedded held-out set (6 tasks):** create-text-file, fix-compile-error,
+add-subtract-function, rename-symbol-everywhere (search+3 edits),
+vet-fix-with-shell (run_command go vet -> fix -> re-vet; skipped unless
+--shell), fix-failing-test. Each carries an oracle script + expectations
+including host-side `go build/vet/test` commands.
+
+**CLI (`agent-go eval`).** `--provider mock|openai`, `--model`, `--tasks`
+(external/private sets), `--filter`, `--json-out`, per-task `--timeout`,
+`--max-iterations`, `--shell/--shell-allowlist`, `--repo-map-runes`,
+`--keep-workspaces`. Exit 1 unless >=1 task passes and none fail (skips are
+not passes). Mock mode banners that it measures wiring, not model quality.
+
+**Honesty boundary:** no live-provider evals were run in this sandbox (no
+API key; provider egress blocked), so zero model-quality numbers are
+claimed anywhere. Live mode is exercised only through the same code paths
+the mock oracle drives (agent loop, tools, verifier, expectation scoring);
+the first real numbers require `AGENT_GO_API_KEY` + network, e.g.
+`agent-go eval --provider openai --model <name> --shell --json-out report.json`.
+
+Verified results (this sandbox, `GOTOOLCHAIN=local`, offline):
+
+```
+$ agent-go eval --provider mock --shell
+    6 passed, 0 failed, 0 skipped (all verified=true)   exit 0
+$ agent-go eval --provider mock
+    5 passed, 0 failed, 1 skipped (vet-fix-with-shell)  exit 0
+$ agent-go eval --provider mock --tasks /tmp/heldout/tasks.json (external set)
+    external-greet PASS                                 exit 0
+$ agent-go eval --provider mock --tasks <set without script>
+    per-task FAIL "has no script...", suite survives   exit 1
+$ agent-go eval --provider mock --filter does-not-exist
+    "no tasks matched"                                  exit 1
+$ go test ./...   119 pass (CGO=1) / 115 pass (CGO=0), no FAIL/SKIP
+$ sh scripts/check.sh   gofmt/vet/test/build + smokes incl. eval smoke
+```
+
+Harness self-checks in the test suite: deliberately wrong oracle is scored
+failing; unknown expectation type fails honestly; parse validation rejects
+8 malformed shapes; CLI exit-code matrix (pass/no-match/all-skipped/shell).
+One environmental note: with `go` absent from PATH the same runs fail
+command expectations + verification honestly (toolchain-not-found) — the
+harness measures the environment it is given, it does not hide it.

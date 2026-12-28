@@ -168,6 +168,14 @@ single place to add metering/rate-limit policy later.
 5. What verification depth is cost-effective before human review — build
    only, or build+tests+lint always?
 
+**Phase 4 update (2026-12-28):** the eval harness now exists (`internal/eval`,
+`agent-go eval`): held-out tasks with setup files and machine-checkable
+expectations, scored host-side, reporting iterations/tool calls/tokens/
+duration per task. Questions 1–3 and 5 above are now answerable by running
+live evals and citing those numbers; mock-mode runs validate harness wiring
+only. No live-model numbers have been recorded yet (no provider access in
+the dev sandbox), so no quality claims are made.
+
 ## 11. Phase 0 conclusions
 
 1. Build the boring core exceptionally well: gateway, jailed tools,

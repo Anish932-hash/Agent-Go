@@ -56,6 +56,8 @@ func run(args []string) int {
 		return cmdDoctor(args[1:])
 	case "run":
 		return cmdRun(args[1:])
+	case "eval":
+		return cmdEval(args[1:])
 	case "help", "-h", "--help":
 		usage()
 		return 0
@@ -73,6 +75,8 @@ Usage:
   agent-go version
   agent-go providers
   agent-go doctor [--config agent.json]
+  agent-go eval [--provider mock|openai] [--tasks FILE] [--filter SUBSTR]
+                      [--shell] [--json-out FILE]
   agent-go run --task "..." [--config agent.json] [--provider mock|openai]
                       [--model NAME] [--workspace DIR] [--max-iterations N]
                       [--memory-path PATH] [--shell] [--shell-allowlist LIST]

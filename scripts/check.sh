@@ -35,5 +35,6 @@ printf 'package smoke\n' > "$ws/smoke.go"
 ./bin/agent-go run --provider mock --workspace "$ws" --memory-path "$ws/mem.db" --shell --task "sqlite smoke" --json >/dev/null
 test -f "$ws/mem.json"
 test -f "$ws/mem.db"
+./bin/agent-go eval --provider mock --filter create-text-file >/dev/null
 
 echo "OK: all checks passed"

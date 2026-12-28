@@ -173,3 +173,33 @@ user-added allowlist programs widen the cage by explicit choice;
 process-group kill is Unix-only (non-Unix falls back to direct-child kill
 plus WaitDelay). Shell remains off by default, and ADR-006's caution still
 governs any future widening.
+
+## ADR-012 — Eval harness: held-out tasks, expectation scoring, two modes
+
+**Context:** RESEARCH.md §10 lists loop/planning/context/memory questions
+that only measurement can answer, and the spec forbids fabricated
+benchmarks. Phases 1–3 were built by judgement; Phase 4 needs the
+instrument before Phase 5 tuning.
+**Decision:** Data-driven held-out tasks (JSON): setup files, prompt,
+expectations (`file_exists|file_contains|file_not_contains|command`),
+optional oracle `script`. The runner (`internal/eval.RunAll`) executes
+each task in a fresh temp workspace with the normal agent (tools,
+verifier; shell only for `requires_shell` tasks when enabled), then
+scores expectations host-side. Pass = run error-free AND every
+expectation passes; the verifier verdict is reported alongside, never
+conflated with the expectation score. One task's failure or panic never
+aborts the suite. Reports record iterations, tool calls,
+provider-reported tokens, and wall duration — measured values only. No
+currency cost: there is no pricing table in-repo and none is invented.
+Modes: (a) scripted-oracle mock — deterministic CI regression net for
+loop/tool/verifier wiring, always labelled as measuring wiring, not
+model quality; (b) live provider — the same tasks driven by a real
+model, the only mode whose pass rates may be cited as quality evidence.
+Task sets are files (`--tasks`), so genuinely held-out sets can live
+outside the repo. Shell tasks skip (distinct from fail) when shell is
+disabled; the CLI exits 1 unless at least one task passes and none fail.
+**Consequences:** Loop/config changes (repo-map budget, max iterations,
+shell on/off, provider/model) can now be A/B-measured in live mode
+instead of argued. Mock-mode scores must never be quoted as capability
+(the CLI banners this). Any live numbers recorded anywhere must name
+provider+model, task-set ids, shell/repo-map settings, and date.

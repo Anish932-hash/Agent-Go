@@ -38,6 +38,7 @@ only thing that touches `go build`, config, and API keys.
 | `internal/security` | Workspace `Jail` (lexical + symlink containment) and secret redaction. |
 | `internal/memory` | `Store` interface; in-memory, JSON-file, and SQLite episodic stores (backend by path suffix). Driver choice: ADR-010. |
 | `internal/contextpack` | Context budgeting (keep system + newest, report drops) and repo-map building (declaration-ranked file/decl index within a rune budget). |
+| `internal/eval` | Held-out task harness: setup files, machine-checkable expectations, per-task temp-workspace runner, JSON report (mock scripted-oracle + live modes). |
 | `internal/verify` | Independent completion checks (`go build` + `go vet` + `go test`; honest skip/fail states — all-skipped = unverified). |
 | `internal/config` | JSON config file + `AGENT_GO_*` env overrides. Keys never in config. |
 
@@ -68,7 +69,7 @@ one external dependency (SQLite driver, ADR-010). Full threat table:
 | **1** | Compiling minimal runtime (this milestone): gateway, jailed tools, loop, verify, memory, CLI | `go vet` + `go test ./...` + build green offline |
 | **2** ✅ done | SQLite-backed memory, richer verifier (build+vet+test), search/edit tools | Done 2026-12-28 — 52 tests pass in cgo and non-cgo builds; loop unchanged by storage swap |
 | **3** ✅ done | Audited allowlisted shell tool (`run_command`, ADR-011, opt-in); repo-map context selection | Done 2026-12-28 — deny/allow/audit/timeout/cap tests; audit mandatory, fail-closed without logger |
-| **4** | Eval harness with held-out tasks; tune loop/planning/reflection by measurement | Decisions cite eval numbers |
+| **4** ✅ done | Eval harness with held-out tasks (`agent-go eval`); expectations scored host-side | Done 2026-12-28 — mock-oracle suite green in CI; live-mode numbers pending provider access (none fabricated) |
 | **5** | Provider routing tiers (cheap/fast vs. strong models), local-model profiles | Cost/quality data from Phase 4 |
 
 ## Non-goals (explicit)

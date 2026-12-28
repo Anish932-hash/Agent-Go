@@ -7,10 +7,10 @@ independent verification, and security controls throughout.
 
 > **Status:** Phase 0 (research + architecture), Phase 1 (compiling minimal
 > runtime), Phase 2 (SQLite memory; build+vet+test verification; search/edit
-> tools), and Phase 3 (opt-in audited `run_command` shell tool; repo-map
-> context) complete. One external Go dependency (the SQLite driver,
-> ADR-010) — everything else is standard library. See `DEVELOPMENT_LOG.md`
-> and `ARCHITECTURE.md`.
+> tools), Phase 3 (opt-in audited `run_command` shell tool; repo-map
+> context), and Phase 4 (held-out eval harness) complete. One external Go
+> dependency (the SQLite driver, ADR-010) — everything else is standard
+> library. See `DEVELOPMENT_LOG.md` and `ARCHITECTURE.md`.
 
 ## Quickstart
 
@@ -50,6 +50,19 @@ Configuration: optional JSON file (`agent.json`, see
 (`AGENT_GO_PROVIDER/MODEL/BASE_URL/WORKSPACE/MAX_ITERATIONS/MEMORY_PATH/REQUEST_TIMEOUT_SECONDS`).
 **API keys are read from the environment only** (`AGENT_GO_API_KEY` or
 `OPENAI_API_KEY`) — never from config files or flags.
+
+## Evaluation
+
+`agent-go eval` runs held-out tasks (`internal/eval/tasks.json`, or
+`--tasks your-set.json` for a private set held outside the repo): fresh temp
+workspace per task, expectations scored host-side (file contents,
+`go build`/`vet`/`test`), JSON report via `--json-out`. Exit 1 unless at
+least one task passes and none fail; shell tasks skip without `--shell`.
+`--provider mock` runs each task's scripted oracle — it proves the
+loop/tools/verifier wiring deterministically, **not** model quality. Live
+mode (`--provider openai --model NAME`, needs an API key + network) is how
+real scores are measured. No currency costs are reported: there is no
+pricing table in this repo, and none will be invented.
 
 ## How it works
 
@@ -100,8 +113,7 @@ instead of failing to compile.
 ## Roadmap
 
 Phase 2 (done): SQLite memory, build+vet+test verification, search/edit
-tools. Phase 3 (done): audited allowlisted shell tool + repo-map context. Phase 4: eval harness with
-held-out tasks. Phase 5: model tier routing. Details in `ARCHITECTURE.md`.
+tools. Phase 3 (done): audited allowlisted shell tool + repo-map context. Phase 4 (done): held-out eval harness (`agent-go eval`, mock oracle + live modes). Phase 5: model tier routing. Details in `ARCHITECTURE.md`.
 
 ## Limitations (honest list)
 
@@ -111,4 +123,6 @@ held-out tasks. Phase 5: model tier routing. Details in `ARCHITECTURE.md`.
 - Context management is budget-trimming only (no summarisation/retrieval yet).
 - Episodic memory backends: in-memory, JSON file, SQLite (by path suffix;
   SQLite needs a cgo build — see ADR-010).
-- No eval-derived quality claims are made anywhere in this repo — yet.
+- No eval-derived quality claims are made anywhere in this repo — yet. The Phase 4
+  harness measures honestly in live mode, but the dev sandbox has no provider access,
+  so only mock-oracle (wiring) numbers exist so far.

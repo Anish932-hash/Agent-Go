@@ -15,5 +15,9 @@
   "strong_model": "",
   "fast_model": "",
   "local_model": "",
-  "local_base_url": ""
+  "local_base_url": "",
+  "reflexion_enabled": false,
+  "reflexion_max": 1,
+  "reflexion_repair_iterations": 0,
+  "parallel_tools": 4
 }

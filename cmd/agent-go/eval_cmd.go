@@ -37,6 +37,8 @@ func cmdEval(args []string) int {
 	strongModelFlag := fs.String("strong-model", "", "strong-tier model (phased routing)")
 	localModelFlag := fs.String("local-model", "", "local-tier model (local routing; also available as a tier in phased mode)")
 	localBaseFlag := fs.String("local-base-url", "", "local-tier base URL (default: provider base URL)")
+	reflexionFlag := fs.Bool("reflexion", false, "enable verifier-gated self-critique + repair cycles (ADR-014)")
+	parallelFlag := fs.Int("parallel-tools", -1, "max concurrent tool calls per response (0/1 = sequential; ADR-015)")
 	repoMapFlag := fs.Int("repo-map-runes", -1, "override repo-map budget (-1 = config, 0 = disabled)")
 	keepFlag := fs.Bool("keep-workspaces", false, "keep per-task temp workspaces and report their paths")
 	if err := fs.Parse(args); err != nil {
@@ -66,6 +68,12 @@ func cmdEval(args []string) int {
 		}
 	}
 	applyRoutingOverrides(&cfg, *routingFlag, *fastModelFlag, *strongModelFlag, *localModelFlag, *localBaseFlag)
+	if *reflexionFlag {
+		cfg.ReflexionEnabled = true
+	}
+	if *parallelFlag >= 0 {
+		cfg.ParallelTools = *parallelFlag
+	}
 	if *repoMapFlag >= 0 {
 		cfg.RepoMapMaxRunes = *repoMapFlag
 	}
@@ -136,16 +144,20 @@ func cmdEval(args []string) int {
 	}
 
 	report := eval.RunAll(context.Background(), tasks, eval.Options{
-		ProviderFactory:     factory,
-		ProviderName:        providerName,
-		Model:               modelLabel,
-		ShellEnabled:        cfg.ShellEnabled,
-		ShellExtraAllowlist: cfg.ShellAllowlist,
-		MaxIterations:       cfg.MaxIterations,
-		RepoMapMaxRunes:     cfg.RepoMapMaxRunes,
-		RoutingMode:         cfg.NormalizedRouting(),
-		TimeoutPerTask:      *timeoutFlag,
-		KeepWorkspaces:      *keepFlag,
+		ProviderFactory:           factory,
+		ProviderName:              providerName,
+		Model:                     modelLabel,
+		ShellEnabled:              cfg.ShellEnabled,
+		ShellExtraAllowlist:       cfg.ShellAllowlist,
+		MaxIterations:             cfg.MaxIterations,
+		RepoMapMaxRunes:           cfg.RepoMapMaxRunes,
+		RoutingMode:               cfg.NormalizedRouting(),
+		Reflexion:                 cfg.ReflexionEnabled,
+		ReflexionMax:              cfg.ReflexionMax,
+		ReflexionRepairIterations: cfg.ReflexionRepairIterations,
+		ParallelTools:             cfg.ParallelTools,
+		TimeoutPerTask:            *timeoutFlag,
+		KeepWorkspaces:            *keepFlag,
 	})
 
 	fmt.Printf("provider=%s model=%s shell=%v tasks=%d\n\n", providerName, modelLabel, report.ShellEnabled, len(tasks))
@@ -198,6 +210,7 @@ func cmdEval(args []string) int {
 			tierOut[tier] += st.OutputTokens
 		}
 	}
+	printReflections(report)
 	if len(tierCalls) > 0 {
 		tiers := make([]string, 0, len(tierCalls))
 		for t := range tierCalls {
@@ -230,4 +243,16 @@ func cmdEval(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// printReflections reports total verifier-gated self-critique cycles
+// (ADR-014) when any task spent one — the reflexion A/B surface.
+func printReflections(report eval.Report) {
+	total := 0
+	for _, r := range report.Results {
+		total += r.Reflections
+	}
+	if total > 0 {
+		fmt.Printf("Reflections: %d (verifier-gated self-critique cycle(s); see per-task reflections in --json-out)\n", total)
+	}
 }

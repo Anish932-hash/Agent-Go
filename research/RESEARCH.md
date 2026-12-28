@@ -186,6 +186,21 @@ success at lower cost is still unmeasured — it needs live A/B runs
 (`agent-go eval --provider openai --routing phased --strong-model …
 --fast-model …`), and no live numbers exist in this repo yet.
 
+**Phase 6 update (2026-12-28):** question 1's loop-variant comparison now
+has two more measurable candidates. Reflexion (ADR-014): verifier-
+gated self-critique — one text-only critique call per failed
+verification (bounded cycles/repair budget, opt-in), grounded in
+independent check output rather than the model's self-assessment.
+Parallel tool dispatch (ADR-015) executes independent calls in one
+response concurrently with deterministic result ordering and same-path
+serialization. Tree search remains deferred: branching multiplies cost
+before we know from eval attribution whether failures are dominated by
+wrong first steps (branching helps) or incomplete repair (reflexion
+helps). Live-mode plumbing was audited against a local stub and a real
+wire bug (tool arguments sent as a JSON string, previously not
+unquoted) was fixed and regression-tested; stub runs are plumbing
+evidence only. Still no live-model numbers exist in this repo.
+
 ## 11. Phase 0 conclusions
 
 1. Build the boring core exceptionally well: gateway, jailed tools,

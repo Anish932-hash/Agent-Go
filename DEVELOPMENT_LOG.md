@@ -291,3 +291,60 @@ harness measures the environment it is given, it does not hide it.
   preserves success at lower cost needs live A/B eval runs; none have
   been run (no API key/egress in sandbox) and no quality/cost claims
   are made.
+
+## 2026-12-28 — Phase 6: reflexion, parallel dispatch, live-mode plumbing (ADR-014/015)
+
+User asked to do all three proposed items: (a) reflexion, (b) live-model
+eval A/B, (c) tree-search/parallel execution. Outcomes, honestly split:
+
+- **(a) Reflexion (ADR-014) — done.** Verification moved to the loop's
+  finish point (still exactly once per declared-done) and now gates
+  "done": on a real check failure with `--reflexion` enabled, one
+  text-only critique call (task + summary + redacted/capped verifier
+  output, tools not offered) is fed back and the loop continues on a
+  bounded repair budget (`reflexion_max` default 1, range 0–5;
+  `reflexion_repair_iterations` default `max_iterations`, range 0–64),
+  then re-verifies. No-verifier/all-skipped/verifier-error never
+  trigger. Critique calls are tier-attributed (strong in phased mode;
+  first repair iteration is recovery→strong). Reflections recorded in
+  memory (`[reflection]`) and `Result.Reflections`; eval per-task
+  `reflections` + `Reflections:` summary for A/B runs. A failing
+  critique call finishes the run unverified rather than failing it.
+- **(c) Parallel tool execution (ADR-015) — done; tree search deferred
+  with written rationale.** `--parallel-tools N` (config, default 4,
+  range 0–16; 0/1 sequential) dispatches one response's calls
+  concurrently under a worker semaphore. Outcomes reassemble in call
+  order (deterministic history); same-path read/write/edit calls chain
+  in call order via per-path done-channels acquired before the
+  semaphore (no deadlock); panicking tools become error observations.
+  Race detector clean on the agent package. Tree search deferred until
+  eval attribution shows whether failures are wrong-first-step or
+  incomplete-repair — branching multiplies cost before that is known.
+- **(b) Live-model A/B — plumbing done, real-model runs impossible
+  here.** No API keys in the sandbox and api.openai.com is unreachable
+  (egress allowlist), so no real-model numbers exist. Instead: httptest
+  coverage for the OpenAI-compatible provider (wire format, auth, usage
+  parsing, error redaction, timeouts) and an end-to-end smoke of the
+  real binary against a local OpenAI-compatible stub server. The smoke
+  caught a real bug pre-fix: tool `arguments` arrive as a JSON string
+  and were not unquoted, so live-mode tool calls failed to unmarshal
+  (task FAIL, file never written). Fixed via `oaArguments`
+  normalization (+ object-form passthrough); post-fix the stub eval
+  passes in single mode, and in phased mode the stub log shows
+  strong-m → fast-m → fast-m across real HTTP with correct per-tier
+  token attribution. Stub results are plumbing evidence ONLY — they
+  say nothing about any real model's quality or cost. To run the real
+  A/B where network + key exist:
+  `agent-go eval --provider openai --model <NAME> --filter <task>` vs
+  `... --routing phased --strong-model <S> --fast-model <F>`, with and
+  without `--reflexion`; compare `tier_stats`/`reflections`/pass rates
+  in the JSON reports.
+- Verified: 22 new tests (reflexion repair/disabled/brain-error/
+  max-cycles/tier-attribution/no-signal, parallel overlap/order/
+  sequential/same-path/panic, eval reflexion A/B pass+fail-honest,
+  config defaults/env/validation, CLI flags incl. out-of-range
+  rejection, OpenAI provider round-trip/error/timeout/arguments).
+  Full suites: **158 pass CGO=1 / 154 CGO=0**; vet clean both modes;
+  `go test -race ./internal/agent/` clean; `scripts/check.sh` green
+  incl. new reflexion/parallel smoke. Pre-existing behavior preserved:
+  with reflexion off (default) and parallel_tools=1, runs are unchanged.

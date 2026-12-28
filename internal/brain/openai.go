@@ -172,8 +172,27 @@ func (p *OpenAICompatibleProvider) Complete(ctx context.Context, req Request) (R
 		out.ToolCalls = append(out.ToolCalls, ToolCall{
 			ID:        tc.ID,
 			Name:      tc.Function.Name,
-			Arguments: tc.Function.Arguments,
+			Arguments: oaArguments(tc.Function.Arguments),
 		})
 	}
 	return out, nil
+}
+
+// oaArguments normalizes the wire arguments field: OpenAI-compatible
+// APIs send it as a JSON string containing the arguments object (e.g.
+// "{\"path\":\"a.txt\"}"), while the agent loop expects the object
+// itself. Servers that (non-standardly) send a raw object are passed
+// through unchanged.
+func oaArguments(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return raw // raw object form: pass through
+	}
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return json.RawMessage(s)
 }

@@ -35,6 +35,9 @@ printf 'package smoke\n' > "$ws/smoke.go"
 ./bin/agent-go run --provider mock --workspace "$ws" --memory-path "$ws/mem.db" --shell --task "sqlite smoke" --json >/dev/null
 test -f "$ws/mem.json"
 test -f "$ws/mem.db"
+# Reflexion + parallel flags smoke (mock mode; flags wired, ADR-014/015).
+./bin/agent-go eval --provider mock --reflexion --parallel-tools 2 --filter create-text-file >/dev/null
+
 # Routing smoke (mock-oracle phased tier attribution, ADR-013).
 OUT=$(./bin/agent-go eval --provider mock --routing phased --filter create-text-file 2>/dev/null)
 echo "$OUT" | grep -q "Tier usage:" || { echo "FAIL: phased routing eval missing tier usage"; exit 1; }

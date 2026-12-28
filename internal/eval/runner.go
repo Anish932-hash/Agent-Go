@@ -41,6 +41,14 @@ type Options struct {
 	// RoutingMode is forwarded to the agent ("", "single", "phased",
 	// "local") for tier A/B measurement via TaskResult.TierStats.
 	RoutingMode string
+	// Reflexion enables verifier-gated self-critique + repair cycles
+	// (ADR-014) for reflexion A/B measurement via TaskResult.Reflections.
+	Reflexion                 bool
+	ReflexionMax              int
+	ReflexionRepairIterations int
+	// ParallelTools bounds concurrent tool-call dispatch (ADR-015);
+	// <=1 = sequential.
+	ParallelTools int
 	// TimeoutPerTask bounds one whole task episode (<=0 means 5m).
 	TimeoutPerTask time.Duration
 	// KeepWorkspaces retains temp workspaces after the run and records
@@ -77,11 +85,14 @@ type TaskResult struct {
 	DurationMs   int64               `json:"duration_ms"`
 	// TierStats is per-tier measured usage copied from the agent result
 	// (empty in single-provider mode) — the routing A/B surface.
-	TierStats   map[string]agent.TierStat `json:"tier_stats,omitempty"`
-	FinalAnswer string                    `json:"final_answer,omitempty"`
-	SetupError  string                    `json:"setup_error,omitempty"`
-	RunError    string                    `json:"run_error,omitempty"`
-	Workspace   string                    `json:"workspace,omitempty"`
+	TierStats map[string]agent.TierStat `json:"tier_stats,omitempty"`
+	// Reflections counts verifier-gated self-critique cycles spent on
+	// this task (ADR-014) — the reflexion A/B surface.
+	Reflections int    `json:"reflections,omitempty"`
+	FinalAnswer string `json:"final_answer,omitempty"`
+	SetupError  string `json:"setup_error,omitempty"`
+	RunError    string `json:"run_error,omitempty"`
+	Workspace   string `json:"workspace,omitempty"`
 }
 
 // Summary aggregates a Report. PassRateRun is passed/(passed+failed),
@@ -253,15 +264,19 @@ func runOne(ctx context.Context, task Task, opts Options) (res TaskResult) {
 	defer cancel()
 
 	a := &agent.Agent{
-		Brain:           brain.NewGateway(provider),
-		Tools:           reg,
-		Jail:            jail,
-		Memory:          memory.NewMemStore(),
-		Verifier:        verify.DefaultChain(),
-		MaxIterations:   opts.MaxIterations,
-		RepoMapMaxRunes: opts.RepoMapMaxRunes,
-		Routing:         opts.RoutingMode,
-		Audit:           auditLog,
+		Brain:                     brain.NewGateway(provider),
+		Tools:                     reg,
+		Jail:                      jail,
+		Memory:                    memory.NewMemStore(),
+		Verifier:                  verify.DefaultChain(),
+		MaxIterations:             opts.MaxIterations,
+		RepoMapMaxRunes:           opts.RepoMapMaxRunes,
+		Routing:                   opts.RoutingMode,
+		Reflexion:                 opts.Reflexion,
+		ReflexionMax:              opts.ReflexionMax,
+		ReflexionRepairIterations: opts.ReflexionRepairIterations,
+		ParallelTools:             opts.ParallelTools,
+		Audit:                     auditLog,
 	}
 	agentRes, runErr := a.Run(taskCtx, task.Prompt)
 	res.Iterations = agentRes.Iterations
@@ -272,6 +287,7 @@ func runOne(ctx context.Context, task Task, opts Options) (res TaskResult) {
 	res.OutputTokens = agentRes.OutputTokens
 	res.FinalAnswer = truncateRunes(agentRes.FinalAnswer, 1000)
 	res.TierStats = agentRes.TierStats
+	res.Reflections = agentRes.Reflections
 	if runErr != nil {
 		res.RunError = runErr.Error()
 	}

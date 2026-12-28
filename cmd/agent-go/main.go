@@ -158,6 +158,8 @@ func cmdDoctor(args []string) int {
 	fmt.Printf("repo_map_runes:  %d\n", cfg.RepoMapMaxRunes)
 	fmt.Printf("shell tool:      enabled=%v allowlist=%q timeout=%ds audit=%q\n", cfg.ShellEnabled, cfg.ShellAllowlist, cfg.ShellTimeoutSeconds, cfg.ShellAuditPath)
 	fmt.Printf("routing:         %s fast=%q strong=%q local=%q local_base=%q\n", cfg.NormalizedRouting(), cfg.FastModel, cfg.StrongModel, cfg.LocalModel, cfg.LocalBaseURL)
+	fmt.Printf("reflexion:       enabled=%v max=%d repair_iters=%d\n", cfg.ReflexionEnabled, cfg.ReflexionMax, cfg.ReflexionRepairIterations)
+	fmt.Printf("parallel_tools:  %d\n", cfg.ParallelTools)
 	fmt.Printf("api_key:         %s\n", keyStatus())
 
 	ok := true
@@ -298,6 +300,8 @@ func cmdRun(args []string) int {
 	strongModelFlag := fs.String("strong-model", "", "strong-tier model (phased routing)")
 	localModelFlag := fs.String("local-model", "", "local-tier model (local routing; also available as a tier in phased mode)")
 	localBaseFlag := fs.String("local-base-url", "", "local-tier base URL (default: provider base URL)")
+	reflexionFlag := fs.Bool("reflexion", false, "enable verifier-gated self-critique + repair cycles (ADR-014)")
+	parallelFlag := fs.Int("parallel-tools", -1, "max concurrent tool calls per response (0/1 = sequential; ADR-015)")
 	jsonFlag := fs.Bool("json", false, "print the structured result as JSON")
 	timeoutFlag := fs.Duration("timeout", 10*time.Minute, "overall run timeout")
 	if err := fs.Parse(args); err != nil {
@@ -346,6 +350,12 @@ func cmdRun(args []string) int {
 		}
 	}
 	applyRoutingOverrides(&cfg, *routingFlag, *fastModelFlag, *strongModelFlag, *localModelFlag, *localBaseFlag)
+	if *reflexionFlag {
+		cfg.ReflexionEnabled = true
+	}
+	if *parallelFlag >= 0 {
+		cfg.ParallelTools = *parallelFlag
+	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "run: %v\n", err)
 		return 1
@@ -399,15 +409,19 @@ func cmdRun(args []string) int {
 	}
 
 	a := &agent.Agent{
-		Brain:           provider,
-		Routing:         cfg.NormalizedRouting(),
-		Tools:           registry,
-		Jail:            jail,
-		Audit:           openAuditLogger(cfg, jail),
-		RepoMapMaxRunes: cfg.RepoMapMaxRunes,
-		Memory:          mem,
-		Verifier:        verify.DefaultChain(),
-		MaxIterations:   cfg.MaxIterations,
+		Brain:                     provider,
+		Routing:                   cfg.NormalizedRouting(),
+		Reflexion:                 cfg.ReflexionEnabled,
+		ReflexionMax:              cfg.ReflexionMax,
+		ReflexionRepairIterations: cfg.ReflexionRepairIterations,
+		ParallelTools:             cfg.ParallelTools,
+		Tools:                     registry,
+		Jail:                      jail,
+		Audit:                     openAuditLogger(cfg, jail),
+		RepoMapMaxRunes:           cfg.RepoMapMaxRunes,
+		Memory:                    mem,
+		Verifier:                  verify.DefaultChain(),
+		MaxIterations:             cfg.MaxIterations,
 		OnEvent: func(ev agent.Event) {
 			if !*jsonFlag {
 				fmt.Fprintf(os.Stderr, "[%s] %s: %s\n", ev.At.Format("15:04:05"), ev.Type, ev.Message)

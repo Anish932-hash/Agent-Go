@@ -60,6 +60,21 @@ type Config struct {
 	// falls back to BaseURL.
 	LocalModel   string `json:"local_model"`
 	LocalBaseURL string `json:"local_base_url"`
+	// ReflexionEnabled turns on verifier-gated self-critique cycles
+	// (ADR-014). Off by default: a failed verification ends the run
+	// unverified unless reflexion is enabled.
+	ReflexionEnabled bool `json:"reflexion_enabled"`
+	// ReflexionMax bounds reflection cycles per run (valid range
+	// 0–5; 0 = agent default of 1). Runtime cost is bounded by this:
+	// each cycle costs one extra brain call plus its repair budget.
+	ReflexionMax int `json:"reflexion_max"`
+	// ReflexionRepairIterations is the extra iteration budget granted
+	// per reflection cycle (0 = max_iterations; valid range 0–64).
+	ReflexionRepairIterations int `json:"reflexion_repair_iterations"`
+	// ParallelTools bounds concurrent dispatch of one response's tool
+	// calls (ADR-015). 0 or 1 = sequential (valid range 0–16). Results
+	// are always reported in call order; same-path calls serialize.
+	ParallelTools int `json:"parallel_tools"`
 }
 
 // Defaults returns the built-in configuration.
@@ -75,6 +90,8 @@ func Defaults() Config {
 		ShellTimeoutSeconds:   60,
 		ShellAuditPath:        ".agent-data/audit.jsonl",
 		RoutingMode:           "single",
+		ReflexionMax:          1,
+		ParallelTools:         4,
 	}
 }
 
@@ -182,6 +199,34 @@ func (c *Config) applyEnv() error {
 	if v, ok := get("AGENT_GO_LOCAL_BASE_URL"); ok {
 		c.LocalBaseURL = v
 	}
+	if v, ok := get("AGENT_GO_REFLEXION_ENABLED"); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("config: AGENT_GO_REFLEXION_ENABLED=%q: %w", v, err)
+		}
+		c.ReflexionEnabled = b
+	}
+	if v, ok := get("AGENT_GO_REFLEXION_MAX"); ok {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("config: AGENT_GO_REFLEXION_MAX=%q: %w", v, err)
+		}
+		c.ReflexionMax = n
+	}
+	if v, ok := get("AGENT_GO_REFLEXION_REPAIR_ITERATIONS"); ok {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("config: AGENT_GO_REFLEXION_REPAIR_ITERATIONS=%q: %w", v, err)
+		}
+		c.ReflexionRepairIterations = n
+	}
+	if v, ok := get("AGENT_GO_PARALLEL_TOOLS"); ok {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("config: AGENT_GO_PARALLEL_TOOLS=%q: %w", v, err)
+		}
+		c.ParallelTools = n
+	}
 	return nil
 }
 
@@ -230,6 +275,15 @@ func (c Config) Validate() error {
 		}
 	default:
 		return fmt.Errorf("config: unknown routing_mode %q (want single, phased, or local)", c.RoutingMode)
+	}
+	if c.ReflexionMax < 0 || c.ReflexionMax > 5 {
+		return fmt.Errorf("config: reflexion_max must be in [0, 5], got %d", c.ReflexionMax)
+	}
+	if c.ReflexionRepairIterations < 0 || c.ReflexionRepairIterations > 64 {
+		return fmt.Errorf("config: reflexion_repair_iterations must be in [0, 64], got %d", c.ReflexionRepairIterations)
+	}
+	if c.ParallelTools < 0 || c.ParallelTools > 16 {
+		return fmt.Errorf("config: parallel_tools must be in [0, 16], got %d", c.ParallelTools)
 	}
 	if c.RequestTimeoutSeconds < 1 {
 		c.RequestTimeoutSeconds = 120

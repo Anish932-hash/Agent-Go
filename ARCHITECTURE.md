@@ -71,6 +71,7 @@ one external dependency (SQLite driver, ADR-010). Full threat table:
 | **3** ✅ done | Audited allowlisted shell tool (`run_command`, ADR-011, opt-in); repo-map context selection | Done 2026-12-28 — deny/allow/audit/timeout/cap tests; audit mandatory, fail-closed without logger |
 | **4** ✅ done | Eval harness with held-out tasks (`agent-go eval`); expectations scored host-side | Done 2026-12-28 — mock-oracle suite green in CI; live-mode numbers pending provider access (none fabricated) |
 | **5** ✅ done | Provider routing tiers (strong/fast/local, ADR-013): deterministic tier selection, per-tier measured usage in eval | Done 2026-12-28 — tiered provider + agent policy + eval A/B surface tested; live-model A/B pending provider access (none fabricated) |
+| **6** ✅ done | Reflexion gated on verifier failure (ADR-014); parallel tool dispatch (ADR-015); live-mode plumbing audit | Done 2026-12-28 — mock A/B wiring + stub-driven live smokes; real-model numbers still pending provider access |
 
 ## Provider routing tiers (ADR-013)
 
@@ -85,6 +86,24 @@ input/output tokens (copied from provider responses, never estimated)
 are recorded in `Result.TierStats` and surfaced by `agent-go eval` for
 A/B runs. Whether phased routing preserves success at lower cost is an
 open, measurable hypothesis — no live-model A/B has been run yet.
+
+## Reflexion and parallel dispatch (Phase 6)
+
+Reflexion (ADR-014): verification now runs at the loop's finish point
+and gates "done". If a real check ran and failed and reflexion is
+enabled, one text-only critique call (task + summary + redacted/capped
+verifier output) is fed back and the loop continues on a bounded repair
+budget (`reflexion_max` cycles × `reflexion_repair_iterations`),
+re-verifying at the next finish. No-verifier / all-skipped / verifier-
+error outcomes never trigger it. Parallel dispatch (ADR-015): one
+response's tool calls run concurrently up to `parallel_tools` workers
+(default 4); outcomes are reassembled in call order, same-path
+read/write/edit calls chain in call order, and panicking tools become
+error observations. Full tree search is deferred until eval data shows
+whether failures are wrong-first-step (branching helps) or incomplete
+repair (reflexion helps). Phase 6 also fixed a live-mode wire bug found
+via a local OpenAI-compatible stub: tool `arguments` arrive as a JSON
+string and are now unquoted before dispatch (`oaArguments`).
 
 ## Non-goals (explicit)
 

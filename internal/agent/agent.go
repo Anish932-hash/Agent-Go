@@ -75,6 +75,10 @@ type Result struct {
 	// calls and provider-reported tokens attributed to the tier that was
 	// requested for that iteration. Absent in single-provider mode.
 	TierStats map[string]TierStat `json:"tier_stats,omitempty"`
+	// Reflections counts self-critique cycles triggered by a failed
+	// verification (ADR-014); ReflectionTexts holds them in order.
+	Reflections     int      `json:"reflections,omitempty"`
+	ReflectionTexts []string `json:"reflection_texts,omitempty"`
 }
 
 // TierStat aggregates measured usage for one routing tier.
@@ -107,7 +111,24 @@ type Agent struct {
 	// take effect when Brain routes by Request.Tier (see
 	// brain.TieredProvider); other providers ignore the field.
 	Routing string
-	OnEvent EventFunc
+	// Reflexion (opt-in, ADR-014): when verification fails after the
+	// model declares done, spend one text-only brain call on a
+	// self-critique of the failure, feed the critique back, and
+	// continue with a bounded repair budget instead of returning the
+	// run as unverified. Requires a verifier that actually ran checks.
+	Reflexion bool
+	// ReflexionMax bounds reflection cycles per run (<=0 = 1 when
+	// Reflexion is enabled).
+	ReflexionMax int
+	// ReflexionRepairIterations is the extra iteration budget granted
+	// per reflection cycle (<=0 = MaxIterations).
+	ReflexionRepairIterations int
+	// ParallelTools bounds concurrent dispatch of one response's tool
+	// calls (ADR-015). <=1 = sequential. Results are always reported
+	// back in call order; calls touching the same file path are
+	// serialized in call order.
+	ParallelTools int
+	OnEvent       EventFunc
 }
 
 func (a *Agent) emit(typ, msg string) {
@@ -141,6 +162,131 @@ func tierLabel(tier string) string {
 		return "default"
 	}
 	return tier
+}
+
+// addUsage accumulates provider-reported tokens on res and, when tier
+// is non-empty, attributes them to that routing tier (ADR-013).
+func (res *Result) addUsage(resp brain.Response, tier string) {
+	res.InputTokens += resp.InputTokens
+	res.OutputTokens += resp.OutputTokens
+	if tier == "" {
+		return
+	}
+	if res.TierStats == nil {
+		res.TierStats = map[string]TierStat{}
+	}
+	st := res.TierStats[tier]
+	st.Calls++
+	st.InputTokens += resp.InputTokens
+	st.OutputTokens += resp.OutputTokens
+	res.TierStats[tier] = st
+}
+
+// reflectionTier picks the routing tier for a reflexion call: critique
+// is planning-grade reasoning, so phased mode spends the strong tier;
+// local mode stays local; single mode sends no tier.
+func (a *Agent) reflectionTier() string {
+	switch strings.ToLower(strings.TrimSpace(a.Routing)) {
+	case "phased":
+		return brain.TierStrong
+	case "local":
+		return brain.TierLocal
+	default:
+		return ""
+	}
+}
+
+// reflexionBudget resolves the reflexion knobs to concrete bounds.
+func (a *Agent) reflexionBudget() (maxCycles, repairIters int) {
+	maxCycles = a.ReflexionMax
+	if maxCycles <= 0 {
+		maxCycles = 1
+	}
+	repairIters = a.ReflexionRepairIterations
+	if repairIters <= 0 {
+		repairIters = a.maxIter()
+	}
+	return maxCycles, repairIters
+}
+
+// checkRan reports whether any verification check actually ran (as
+// opposed to every check skipping, which proves nothing — ADR-009).
+func checkRan(r verify.Result) bool {
+	for _, c := range r.Checked {
+		if !strings.Contains(c, ":skipped") {
+			return true
+		}
+	}
+	return false
+}
+
+// runVerifier runs the configured verifier (if any), records the outcome
+// on res, and reports whether a real check ran and failed — the
+// reflexion trigger (ADR-014). Verifier errors and "nothing ran" are
+// not failures worth reflecting on.
+func (a *Agent) runVerifier(ctx context.Context, workspace string, res *Result) (verify.Result, bool) {
+	if a.Verifier == nil {
+		res.VerifyOutput = "no verifier configured; result is unverified"
+		return verify.Result{}, false
+	}
+	vres, err := a.Verifier.Verify(ctx, workspace)
+	if err != nil {
+		res.VerifyOutput = fmt.Sprintf("verifier error: %v", err)
+		a.emit("verify", res.VerifyOutput)
+		return verify.Result{}, false
+	}
+	res.Verified = vres.OK
+	res.VerifyOutput = vres.Output
+	a.emit("verify", fmt.Sprintf("verified=%v: %s", vres.OK, truncate(vres.Output, 500)))
+	return vres, !vres.OK && checkRan(vres)
+}
+
+// reflectionSystemPrompt frames the text-only critique call (ADR-014).
+const reflectionSystemPrompt = `You are reflecting on a failed attempt by an autonomous coding agent. Independent verification (go build / go vet / go test) failed after the agent declared the task done.
+
+Write a self-critique: the concrete root cause(s) of the failure and a specific repair plan — exact files, symbols, and changes. Check the usual suspects: missing or unused imports, wrong names/signatures, compile errors, failing test expectations, incomplete edits. Do not emit tool calls; the critique text only. Be concise and specific.`
+
+// reflect makes one text-only brain call critiquing a failed attempt.
+// Tool calls in the reply (if any) are ignored — the content is the
+// critique. On success it also records the reflection in memory (best
+// effort) and returns (text, true); a brain failure returns ("", false)
+// and the caller finishes the run unverified rather than losing
+// completed work.
+func (a *Agent) reflect(ctx context.Context, task, finalAnswer string, vres verify.Result, res *Result) (string, bool) {
+	tier := a.reflectionTier()
+	a.emit("reflection_start", fmt.Sprintf("tier=%s", tierLabel(tier)))
+	prompt := fmt.Sprintf("Original task:\n%s\n\nPrevious attempt's final summary:\n%s\n\nIndependent verification output:\n%s\n\nIdentify the root cause(s) and give the concrete repair plan.",
+		task, truncate(finalAnswer, 1000), truncate(security.RedactSecrets(vres.Output), 4000))
+	resp, err := a.Brain.Complete(ctx, brain.Request{
+		System:   reflectionSystemPrompt,
+		Messages: []brain.Message{{Role: brain.RoleUser, Content: prompt}},
+		Tier:     tier,
+	})
+	if err != nil {
+		a.emit("error", fmt.Sprintf("reflection call failed: %v", err))
+		return "", false
+	}
+	if resp.Model != "" {
+		res.Model = resp.Model
+	}
+	res.addUsage(resp, tier)
+	text := strings.TrimSpace(resp.Content)
+	if text == "" {
+		text = "The critique call returned no text. Verification output:\n" + truncate(vres.Output, 1000)
+	}
+	a.emit("reflection", truncate(text, 500))
+	if a.Memory != nil {
+		ep := memory.Episode{
+			ID:          memory.NewID(),
+			Task:        task + " [reflection]",
+			FinalAnswer: truncate(text, 2000),
+			Verified:    false,
+		}
+		if err := a.Memory.Save(ctx, ep); err != nil {
+			a.emit("error", fmt.Sprintf("reflection memory save failed: %v", err))
+		}
+	}
+	return text, true
 }
 
 func (a *Agent) maxIter() int {
@@ -189,14 +335,17 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 	}
 	finished := false
 	prevHadError := false
+	budget := a.maxIter()
+	reflectionsUsed := 0
+	maxReflections, repairIters := a.reflexionBudget()
 
-	for iter := 1; iter <= a.maxIter(); iter++ {
+	for iter := 1; iter <= budget; iter++ {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
 		res.Iterations = iter
 		tier := a.tierFor(iter, prevHadError)
-		a.emit("iteration_start", fmt.Sprintf("iteration %d/%d tier=%s", iter, a.maxIter(), tierLabel(tier)))
+		a.emit("iteration_start", fmt.Sprintf("iteration %d/%d tier=%s", iter, budget, tierLabel(tier)))
 
 		packed, dropped := contextpack.Pack(messages, maxRunes)
 		if dropped > 0 {
@@ -213,73 +362,64 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 			a.emit("error", err.Error())
 			return res, fmt.Errorf("agent: brain call failed at iteration %d: %w", iter, err)
 		}
-		res.Model = resp.Model
-		res.InputTokens += resp.InputTokens
-		res.OutputTokens += resp.OutputTokens
-		if tier != "" {
-			if res.TierStats == nil {
-				res.TierStats = map[string]TierStat{}
-			}
-			st := res.TierStats[tier]
-			st.Calls++
-			st.InputTokens += resp.InputTokens
-			st.OutputTokens += resp.OutputTokens
-			res.TierStats[tier] = st
+		if resp.Model != "" {
+			res.Model = resp.Model
 		}
+		res.addUsage(resp, tier)
 
 		if len(resp.ToolCalls) == 0 {
 			res.FinalAnswer = resp.Content
-			finished = true
 			a.emit("final", truncate(resp.Content, 500))
+			// Verification is independent of the model's self-report
+			// and gates "done" (ADR-014): on a real check failure,
+			// with reflexion enabled, critique the attempt and keep
+			// working on a bounded repair budget instead of
+			// returning the run as unverified.
+			vres, failedRan := a.runVerifier(ctx, tctxWorkspace, &res)
+			if failedRan && a.Reflexion && reflectionsUsed < maxReflections {
+				if text, ok := a.reflect(ctx, task, resp.Content, vres, &res); ok {
+					reflectionsUsed++
+					res.Reflections++
+					res.ReflectionTexts = append(res.ReflectionTexts, truncate(text, 2000))
+					messages = append(messages,
+						brain.Message{Role: brain.RoleAssistant, Content: resp.Content},
+						brain.Message{Role: brain.RoleUser, Content: fmt.Sprintf(
+							"Independent verification FAILED:\n%s\n\nSelf-reflection on the failed attempt:\n%s\n\nFix the root cause(s) and continue with tool calls. When verified, summarize again.",
+							truncate(vres.Output, 2000), text)})
+					budget += repairIters
+					prevHadError = true // repair iteration = recovery (strong tier when phased)
+					continue
+				}
+			}
+			finished = true
 			break
 		}
 
-		// Record the assistant's tool requests, then dispatch each in order.
-		// Tool errors become observations fed back to the model — they are
-		// not fatal, because recovering from a bad call is core agent work.
+		// Record the assistant's tool requests, then dispatch them.
+		// Tool errors become observations fed back to the model — they
+		// are not fatal, because recovering from a bad call is core
+		// agent work. Dispatch may run calls concurrently (ADR-015);
+		// records and result messages are always in call order.
 		messages = append(messages, brain.Message{
 			Role:    brain.RoleAssistant,
 			Content: resp.Content,
 		})
+		tctx := tools.ToolContext{
+			Context:   ctx,
+			Jail:      a.Jail,
+			Workspace: tctxWorkspace,
+			Audit:     a.Audit,
+		}
 		hadError := false
-		for _, call := range resp.ToolCalls {
-			rec := ToolCallRecord{
-				Name:      call.Name,
-				Arguments: truncate(string(call.Arguments), 1000),
-				StartedAt: time.Now().UTC(),
-			}
-			start := time.Now()
-			var output string
-			var callErr error
-			if a.Tools == nil {
-				callErr = fmt.Errorf("agent: no tools registered")
-			} else {
-				output, callErr = a.Tools.Dispatch(tools.ToolContext{
-					Context:   ctx,
-					Jail:      a.Jail,
-					Workspace: tctxWorkspace,
-					Audit:     a.Audit,
-				}, call)
-			}
-			rec.DurationMs = time.Since(start).Milliseconds()
-			a.emit("tool_call", fmt.Sprintf("%s %s", call.Name, truncate(string(call.Arguments), 300)))
-
-			var observation string
-			if callErr != nil {
+		for _, r := range a.dispatchBatch(tctx, resp.ToolCalls) {
+			if r.hadError {
 				hadError = true
-				rec.Error = security.RedactSecrets(callErr.Error())
-				observation = fmt.Sprintf("ERROR calling %s: %s", call.Name, callErr.Error())
-				a.emit("tool_result", observation)
-			} else {
-				rec.Result = truncate(output, 1000)
-				observation = output
-				a.emit("tool_result", truncate(output, 300))
 			}
-			res.ToolCalls = append(res.ToolCalls, rec)
+			res.ToolCalls = append(res.ToolCalls, r.rec)
 			messages = append(messages, brain.Message{
 				Role:       brain.RoleTool,
-				Content:    observation,
-				ToolCallID: call.ID,
+				Content:    r.observation,
+				ToolCallID: r.callID,
 			})
 		}
 		prevHadError = hadError
@@ -291,20 +431,8 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 		return res, ErrMaxIterations
 	}
 
-	// Verification is independent of the model's self-report.
-	if a.Verifier != nil {
-		vres, verr := a.Verifier.Verify(ctx, tctxWorkspace)
-		if verr != nil {
-			res.VerifyOutput = fmt.Sprintf("verifier error: %v", verr)
-			a.emit("verify", res.VerifyOutput)
-		} else {
-			res.Verified = vres.OK
-			res.VerifyOutput = vres.Output
-			a.emit("verify", fmt.Sprintf("verified=%v: %s", vres.OK, truncate(vres.Output, 500)))
-		}
-	} else {
-		res.VerifyOutput = "no verifier configured; result is unverified"
-	}
+	// Verification already ran at the finish point above: it gates
+	// "done" and reflexion, and its outcome is recorded on res.
 
 	// Remember the episode (best effort: memory failure must not fail a run
 	// that already produced and verified work, but it is reported in the log).

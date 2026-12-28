@@ -8,8 +8,10 @@ independent verification, and security controls throughout.
 > **Status:** Phase 0 (research + architecture), Phase 1 (compiling minimal
 > runtime), Phase 2 (SQLite memory; build+vet+test verification; search/edit
 > tools), Phase 3 (opt-in audited `run_command` shell tool; repo-map
-> context), Phase 4 (held-out eval harness), and Phase 5 (provider
-> routing tiers, ADR-013) complete. One external Go
+> context), Phase 4 (held-out eval harness), Phase 5 (provider
+> routing tiers, ADR-013), and Phase 6 (verifier-gated reflexion,
+> parallel tool dispatch, live-mode plumbing fixes; ADR-014/015)
+> complete. One external Go
 > dependency (the SQLite driver, ADR-010) — everything else is standard
 > library. See `DEVELOPMENT_LOG.md` and `ARCHITECTURE.md`.
 
@@ -76,6 +78,21 @@ the JSON report) — copied from provider responses, never estimated.
 Whether phased routing preserves task success at lower cost is a
 hypothesis the harness can now measure; no live A/B results exist yet.
 
+Reflexion (Phase 6, ADR-014): with `--reflexion`, a failed verification
+no longer ends the run — the agent spends one text-only call critiquing
+its failed attempt (verifier output included, redacted/capped), then
+continues on a bounded repair budget and re-verifies. Bounded by
+`reflexion_max` cycles (default 1) and reported per task in eval
+(`reflections` count, `Reflections:` summary line) for A/B runs.
+Parallel tool dispatch (ADR-015): `--parallel-tools N` (default 4)
+runs one response's independent tool calls concurrently; results always
+return in call order and same-path calls serialize. Full tree search is
+deliberately deferred (ADR-015 explains why). Live-mode plumbing was
+verified end-to-end against a local OpenAI-compatible stub — including
+a real bug fix for tool-argument wire format — but stub runs measure
+plumbing only; real-model A/B still needs provider access (none in the
+dev sandbox, no numbers invented).
+
 ## How it works
 
 ```
@@ -91,7 +108,7 @@ Design documents:
 - `research/RESEARCH.md` — Phase 0 research (landscape, memory, context, security)
 - `research/ALGORITHM_COMPARISON.md` — loop strategies compared; bounded ReAct chosen
 - `research/COMPILER_COMPARISON.md` — Go vs Rust/Python/TS; why Go
-- `research/ARCHITECTURE_DECISIONS.md` — ADRs 001–013
+- `research/ARCHITECTURE_DECISIONS.md` — ADRs 001–015
 - `research/SOURCES.md` — sources incl. toolchain checksum verification
 
 ## Security model
@@ -125,7 +142,7 @@ instead of failing to compile.
 ## Roadmap
 
 Phase 2 (done): SQLite memory, build+vet+test verification, search/edit
-tools. Phase 3 (done): audited allowlisted shell tool + repo-map context. Phase 4 (done): held-out eval harness (`agent-go eval`, mock oracle + live modes). Phase 5 (done): provider routing tiers (strong/fast/local). Details in `ARCHITECTURE.md`.
+tools. Phase 3 (done): audited allowlisted shell tool + repo-map context. Phase 4 (done): held-out eval harness (`agent-go eval`, mock oracle + live modes). Phase 5 (done): provider routing tiers (strong/fast/local). Phase 6 (done): reflexion gated on verifier failure; parallel tool dispatch; tree search deferred with rationale; live-mode wire fixes (ADR-014/015). Details in `ARCHITECTURE.md`.
 
 ## Limitations (honest list)
 

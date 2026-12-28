@@ -255,3 +255,114 @@ sandbox), so the policy remains a stated hypothesis until measured.
   harder to measure. Deferred.
 - Tool-name-based routing (e.g. strong only for writes): plausible v2;
   the iteration/error signal is the safest v1 heuristic.
+
+## ADR-014: Reflexion-style self-critique gated on verifier failure
+
+**Status:** Accepted (implemented in Phase 6).
+
+**Context.** The loop's verification was terminal: if `go build/vet/test`
+failed after the model declared done, the run simply returned unverified
+(Phase 2 design). The Reflexion paper (Shinn et al., 2023) shows that a
+verbal self-critique of a failed attempt, fed back as context, improves
+retry success — but only when the failure signal is real. Our verifier
+already produces that signal; what was missing is the bounded retry.
+
+**Decision.**
+
+- Verification moves to the loop's finish point so it gates "done"
+  (exactly one verification per declared-done, as before — no double
+  runs). On failure, with reflexion enabled (`--reflexion` /
+  `reflexion_enabled`, off by default), the agent spends ONE text-only
+  brain call critiquing the failed attempt (task + final summary +
+  verifier output, redacted and capped at 4000 runes; tools not
+  offered, tool calls in the reply ignored), appends the critique as a
+  user message, and continues with a repair budget (default:
+  `max_iterations` extra iterations per cycle).
+- Trigger discipline: only a check that actually ran and failed
+  triggers reflexion. "No verifier", verifier errors, and all-checks-
+  skipped (ADR-009 unverified) never trigger it — there is no failure
+  signal to critique.
+- Bounds: `reflexion_max` cycles per run (default 1, valid 0–5) and
+  `reflexion_repair_iterations` per cycle (default `max_iterations`,
+  valid 0–64) are config-validated. A failed critique call finishes the
+  run unverified instead of failing it — completed work is never lost
+  to a reflection error.
+- The reflection is recorded in episodic memory (`[reflection]` task
+  suffix) and in `Result.Reflections`/`ReflectionTexts`; the critique
+  call is tier-attributed like any other (strong in phased mode — it is
+  planning-grade reasoning — and the first repair iteration is a
+  recovery iteration, hence strong too). Eval exposes per-task
+  `reflections` counts for reflexion A/B runs.
+- Cost honesty: reflexion is opt-in because it spends extra calls.
+  Whether it raises pass rates per token is measurable with the harness
+  (mock A/B proves the wiring; live A/B still pending provider access)
+  and is not claimed here.
+
+**Alternatives considered.**
+
+- Reflect on every tool error: noisier signal, more calls; tool errors
+  are already in-context observations the model can use directly.
+- Free-form retry without critique (re-run with "try again"): wastes
+  the verifier's diagnostic output; the critique is the point.
+- Reflect inside the same iteration (model critiques its own tool
+  results): conflates acting and judging; the verifier gate keeps the
+  critique grounded in independent evidence.
+
+## ADR-015: Parallel tool-call dispatch; tree search deferred
+
+**Status:** Accepted (implemented in Phase 6).
+
+**Context.** One response can carry several independent tool calls
+(e.g. reading three files), but dispatch was strictly serial. Levels
+of parallelism also matter for any future tree-search variant: branches
+are just more calls. Separately, Phase 6 live-mode plumbing work
+against a local OpenAI-compatible stub exposed a real wire bug: tool
+`arguments` arrive as a JSON string and were passed to tools un-unquoted,
+so live-mode tool calls failed to unmarshal (fixed in `oaArguments`;
+covered by httptest round-trip tests and a stub-driven eval smoke —
+stub numbers are plumbing evidence only, never model-quality claims).
+
+**Decision.**
+
+- `Agent.ParallelTools` (config `parallel_tools`, default 4, valid
+  0–16; 0/1 = sequential; library default sequential) bounds concurrent
+  dispatch of one response's calls via a worker semaphore.
+- Results are always reported back in CALL ORDER (records and tool
+  messages), so conversation history is deterministic regardless of
+  completion order. Events may interleave.
+- Same-path safety: read/write/edit calls sharing a `path` chain in
+  call order (per-path done-channels built in batch order; waits occur
+  before semaphore acquisition, so no deadlock). A read never races a
+  write to the same file in one batch; the last write in call order
+  wins, deterministically.
+- Batching contract (documented on `dispatchBatch`): calls in one
+  response are assumed independent by the caller. A dependent call
+  belongs in the next iteration. This matches tool-use API semantics
+  and keeps the loop honest rather than guessing dependencies.
+- Panicking tools become error observations (per-call recover) —
+  required under goroutines, applied on both paths.
+- Audit: `run_command` audit logging is mutex-serialized in
+  `AuditLogger`; parallel shell calls remain fully audited (entries
+  may interleave in completion order, each entry still complete).
+
+**Tree search: deferred, deliberately.** Full trajectory branching
+(speculative branches scored by the verifier) multiplies cost by the
+branching factor and needs a node-scoring policy we cannot yet justify
+with data. The prerequisites shipped here instead: (1) parallel
+dispatch (branches/calls can execute concurrently), (2) reflexion
+(bounded linear repair with a grounded critique), and (3) eval
+attribution (tier/reflection/token counts per task) to show WHERE
+single-trajectory runs actually fail — wrong first step (branching
+helps) vs. incomplete repair (reflexion helps). Revisit when live
+A/B data identifies the dominant failure class.
+
+**Alternatives considered.**
+
+- Unbounded goroutine-per-call: resource exhaustion on shell-heavy
+  batches; the semaphore is two lines and strictly safer.
+- Global write lock (serialize all writes): simpler, but throws away
+  parallel writes to distinct files; per-path chains are barely more
+  code and obviously correct.
+- Dependency inference between calls (path analysis across tools):
+  over-engineering for v1; the batching contract puts the declaration
+  of independence where it belongs — with the model that emitted them.

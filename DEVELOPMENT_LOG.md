@@ -76,3 +76,66 @@ tests where applicable):
 
 SQLite-backed memory via pure-Go driver, test/lint verification layers,
 search/edit tools. See `ARCHITECTURE.md` roadmap.
+
+## 2026-12-28 — Phase 2: SQLite memory, richer verification, search/edit tools
+
+**SQLite memory (`internal/memory/sqlite.go`, `store.go`).** New
+`SQLiteStore` implements the existing `memory.Store` interface over a local
+SQLite file (schema v1 stamped in `PRAGMA user_version`; episodes table with
+`id` PK, created_at stored RFC3339Nano, `ORDER BY created_at DESC, rowid DESC`).
+`memory.Open(path)` selects the backend by suffix: `.db/.sqlite/.sqlite3` (and
+`:memory:`) → SQLite, anything else → JSON file, empty → in-memory. The CLI
+closes the store when it implements `io.Closer`; `--memory-path` flag added;
+`doctor` prints the selected backend. Instances verified on disk with
+Python's `sqlite3` module (the Drive-supplied CLI still needs GLIBC 2.38).
+
+**Driver deviation (ADR-010).** The planned pure-Go driver
+(`modernc.org/sqlite`) is unfetchable from this sandbox: proxy.golang.org,
+modernc.org and gitlab.com are unreachable, and although
+`github.com/modernc-org/sqlite` mirrors the driver, its `modernc.org/libc`
+dependency has no GitHub mirror (confirmed via `git ls-remote` probes).
+Phase 2 therefore uses `github.com/mattn/go-sqlite3 v1.14.55` (cgo,
+amalgamation, zero transitive Go deps, fetched via `GOPROXY=direct`), isolated
+to one import behind `memory.Store`. Build-tagged `!cgo` stub: `CGO_ENABLED=0`
+builds compile, keep JSON/in-memory memory, and fail SQLite requests
+gracefully with `ErrSQLiteUnavailable`. Swap path back to modernc is
+documented in `sqlite.go` and ADR-010. `make`/`scripts/check.sh` now set
+`CGO_ENABLED=1` (gcc required for full builds/tests).
+
+**Tools.** `search_files`: literal or regex (case-insensitive by default),
+jailed root, skips `.git`/`.agent-data`/`bin`/`node_modules`/`__pycache__`,
+binary-sniffed, 1 MiB/file, 100-match / 5000-file caps, `path:line:content`
+output. `edit_file`: replaces exactly one occurrence of `old_text` (0 or >1
+occurrences = error, file untouched), empty `new_text` deletes, atomic
+temp+rename write shared with `write_file` (extracted `writeFileAtomic`).
+Registry now wires five tools; traversal/symlink rules unchanged.
+
+**Verification.** Shared direct-binary Go runner (no shell,
+`GOTOOLCHAIN=local`, `GOPROXY=off`, `GOFLAGS=-mod=readonly`, redacted +
+truncated output): `GoBuildVerifier` (refactored onto it), new
+`GoVetVerifier` (`go vet ./...`) and `GoTestVerifier`
+(`go test -count=1 ./...`, skipped when no `*_test.go`). `DefaultChain` =
+build → vet → test, stops at first failure. Semantics tightened per ADR-009:
+if every check skips (e.g. non-Go workspace), the chain reports
+*unverified* instead of OK — confirmed live (`verified:false` with explicit
+explanation in a plain-text workspace; `verified:true` with all three checks
+in this repo).
+
+Verified results (this sandbox, `GOTOOLCHAIN=local`, offline via module cache):
+
+```
+$ CGO_ENABLED=1 go vet ./...            clean
+$ CGO_ENABLED=0 go vet ./...            clean
+$ CGO_ENABLED=1 go test ./...           ok — 52 tests (Phase 1: 28), no FAIL/SKIP
+$ CGO_ENABLED=0 go test ./...           ok
+$ agent-go run --provider mock --memory-path mem.db --json
+    verified:true (build+vet OK, test skipped: no tests), episode persisted;
+    DB inspected via python sqlite3 (user_version=1, row present), 2nd run appends
+$ agent-go (CGO_ENABLED=0 build) run --memory-path mem.db
+    exit 1, graceful ErrSQLiteUnavailable message; JSON-memory run exit 0
+$ sh scripts/check.sh                   gofmt/vet/test/build + JSON & SQLite smokes
+```
+
+Note: during this milestone, parallel same-file edits occasionally clobbered
+each other (caught by `go vet`); fixes were reapplied sequentially/wholesale
+and are covered by the regression tests above.

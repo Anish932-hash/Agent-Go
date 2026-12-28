@@ -14,8 +14,8 @@ Model-independent autonomous developer agent in Go. Decisions and rationale:
                     brain.Provider  │  memory.Store  verify.Verifier
                             │       │       │       │
                      ┌──────▼──┐  tools   ┌▼──────┐ ┌▼───────────────┐
-                     │ Gateway │ Registry│ Mem / │ │ GoBuildVerifier│
-                     │ retry+  │ (jail)  │ JSON  │ │ (go build, no  │
+                     │ Gateway │ Registry│ Mem / │ │ GoVerifiers    │
+                     │ retry+  │ (jail)  │ JSON  │ │ (build/vet/test│
                      │ fallback│         │ file  │ │  shell)        │
                      └──────┬──┘         └───────┘ └────────────────┘
                    ┌────────┴─────────┐
@@ -34,11 +34,11 @@ only thing that touches `go build`, config, and API keys.
 | `cmd/agent-go` | CLI: `version`, `providers`, `doctor`, `run`. Flags/env only — never secrets. |
 | `internal/agent` | Cognition loop, events, result/audit records. |
 | `internal/brain` | Provider interface, Gateway (retry/fallback/timeout), Mock + OpenAI-compatible providers. |
-| `internal/tools` | Tool interface + registry; v1 file tools (list/read/write). |
+| `internal/tools` | Tool interface + registry; workspace file tools (list/read/write/edit/search). No shell (ADR-006). |
 | `internal/security` | Workspace `Jail` (lexical + symlink containment) and secret redaction. |
-| `internal/memory` | `Store` interface; in-memory and JSON-file episodic stores. SQLite next (ADR-005). |
+| `internal/memory` | `Store` interface; in-memory, JSON-file, and SQLite episodic stores (backend by path suffix). Driver choice: ADR-010. |
 | `internal/contextpack` | Context budgeting: keep system + newest, drop oldest, report drops. |
-| `internal/verify` | Independent completion checks (`go build`, honest skip/fail states). |
+| `internal/verify` | Independent completion checks (`go build` + `go vet` + `go test`; honest skip/fail states — all-skipped = unverified). |
 | `internal/config` | JSON config file + `AGENT_GO_*` env overrides. Keys never in config. |
 
 ## Data flow of a run
@@ -56,7 +56,7 @@ only thing that touches `go build`, config, and API keys.
 
 Jailed file access · no shell tool in v1 · env-only secrets · redaction on
 all model/log-bound text · size caps on reads/writes · atomic writes ·
-zero external dependencies. Full threat table: `research/RESEARCH.md` §8.
+one external dependency (SQLite driver, ADR-010). Full threat table: `research/RESEARCH.md` §8.
 
 ## Roadmap
 
@@ -64,7 +64,7 @@ zero external dependencies. Full threat table: `research/RESEARCH.md` §8.
 |---|---|---|
 | **0** | Research + ADRs (this doc set) | Docs reviewed; claims honest |
 | **1** | Compiling minimal runtime (this milestone): gateway, jailed tools, loop, verify, memory, CLI | `go vet` + `go test ./...` + build green offline |
-| **2** | SQLite-backed memory (`modernc.org/sqlite`), richer verifier (tests/lint), more file tools (search/edit) | Eval tasks still pass; storage swap invisible to loop |
+| **2** ✅ done | SQLite-backed memory, richer verifier (build+vet+test), search/edit tools | Done 2026-12-28 — 52 tests pass in cgo and non-cgo builds; loop unchanged by storage swap |
 | **3** | Shell tool behind allowlist/timeout/audit (new ADR required); repo context selection | Security review of capability ceiling |
 | **4** | Eval harness with held-out tasks; tune loop/planning/reflection by measurement | Decisions cite eval numbers |
 | **5** | Provider routing tiers (cheap/fast vs. strong models), local-model profiles | Cost/quality data from Phase 4 |

@@ -2,6 +2,11 @@
 
 GO ?= go
 
+# The SQLite driver (mattn/go-sqlite3) needs cgo; see ADR-010. Override with
+# `make CGO_ENABLED=0 ...` for a build without the SQLite backend (JSON and
+# in-memory memory still work in that mode).
+export CGO_ENABLED := 1
+
 check: fmt vet test build
 
 fmt:

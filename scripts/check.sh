@@ -1,10 +1,14 @@
 #!/bin/sh
-# Full local gate: formatting, vet, tests, build. No network needed
-# (GOTOOLCHAIN=local, and the module has zero external dependencies).
+# Full local gate: formatting, vet, tests, build, CLI smokes.
+# Requires: go on PATH and gcc (the SQLite driver is a cgo package).
+# The module's one external dependency (github.com/mattn/go-sqlite3) must be
+# in the module cache — first run needs network (`go mod download`);
+# afterwards everything builds offline. GOTOOLCHAIN=local prevents the go
+# command from downloading a different toolchain than the installed one.
 set -eu
 cd "$(dirname "$0")/.."
 export GOTOOLCHAIN=local
-export CGO_ENABLED=0
+export CGO_ENABLED=1
 
 echo "==> gofmt"
 unformatted=$(gofmt -l cmd internal)
@@ -22,7 +26,14 @@ echo "==> go build"
 mkdir -p bin
 go build -o bin/agent-go ./cmd/agent-go
 
-echo "==> smoke: mock run"
-./bin/agent-go run --provider mock --workspace . --task "smoke test" --json >/dev/null
+echo "==> smoke: mock runs with JSON and SQLite memory"
+ws=$(mktemp -d)
+trap 'rm -rf "$ws"' EXIT INT TERM
+printf 'module example.com/smoke\n\ngo 1.27\n' > "$ws/go.mod"
+printf 'package smoke\n' > "$ws/smoke.go"
+./bin/agent-go run --provider mock --workspace "$ws" --memory-path "$ws/mem.json" --task "json smoke" --json >/dev/null
+./bin/agent-go run --provider mock --workspace "$ws" --memory-path "$ws/mem.db" --task "sqlite smoke" --json >/dev/null
+test -f "$ws/mem.json"
+test -f "$ws/mem.db"
 
 echo "OK: all checks passed"

@@ -5,12 +5,8 @@
 package verify
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -41,13 +37,24 @@ func (NoopVerifier) Verify(_ context.Context, _ string) (Result, error) {
 // ChainVerifier runs verifiers in order and stops at the first failure.
 type ChainVerifier []Verifier
 
-// Verify implements Verifier.
+// Verify implements Verifier. It stops at the first failing check. A check
+// that does not apply to this workspace reports itself as "skipped" (see the
+// ":skipped" marker in Checked) and does not fail the chain — but if every
+// check skips, the chain as a whole has verified nothing and reports
+// OK=false, so callers never mistake "nothing ran" for "everything passed"
+// (ADR-009).
 func (c ChainVerifier) Verify(ctx context.Context, workspace string) (Result, error) {
 	combined := Result{OK: true}
+	ranAny := false
 	for _, v := range c {
 		r, err := v.Verify(ctx, workspace)
 		if err != nil {
 			return Result{OK: false, Output: fmt.Sprintf("verifier error: %v", err)}, nil
+		}
+		for _, checked := range r.Checked {
+			if !strings.Contains(checked, ":skipped") {
+				ranAny = true
+			}
 		}
 		combined.Checked = append(combined.Checked, r.Checked...)
 		if r.Output != "" {
@@ -64,6 +71,13 @@ func (c ChainVerifier) Verify(ctx context.Context, workspace string) (Result, er
 	if len(c) == 0 {
 		return Result{OK: false, Output: "no verifiers configured; result is unverified"}, nil
 	}
+	if !ranAny {
+		combined.OK = false
+		if combined.Output != "" {
+			combined.Output += "\n"
+		}
+		combined.Output += "no verification checks applied in this workspace; result is unverified"
+	}
 	combined.Output = security.RedactSecrets(combined.Output)
 	return combined, nil
 }
@@ -71,52 +85,30 @@ func (c ChainVerifier) Verify(ctx context.Context, workspace string) (Result, er
 // GoBuildVerifier runs `go build ./...` in the workspace when a go.mod is
 // present. It invokes the go binary directly (no shell), with a timeout and
 // truncated, redacted output. When no go.mod exists it reports "skipped"
-// honestly instead of passing vacuously under a build check's name — though
-// for a non-Go workspace, absence of go.mod means this check does not apply
-// and it does not fail the chain on that account alone unless it is the only
-// verifier; see DefaultChain.
+// honestly: for a non-Go workspace the check does not apply, so it does not
+// fail the chain by itself.
 type GoBuildVerifier struct {
 	Timeout time.Duration
 }
 
 // Verify implements Verifier.
 func (v GoBuildVerifier) Verify(ctx context.Context, workspace string) (Result, error) {
-	if _, err := os.Stat(filepath.Join(workspace, "go.mod")); err != nil {
-		if os.IsNotExist(err) {
-			return Result{OK: true, Checked: []string{"go-build:skipped(no go.mod)"}, Output: "go build skipped: no go.mod in workspace"}, nil
-		}
+	has, err := hasGoMod(workspace)
+	if err != nil {
 		return Result{}, err
 	}
-	goBin, err := exec.LookPath("go")
-	if err != nil {
-		return Result{OK: false, Checked: []string{"go-build"}, Output: "go build FAILED: go toolchain not found on PATH"}, nil
+	if !has {
+		return Result{OK: true, Checked: []string{"go-build:skipped(no go.mod)"}, Output: "go build skipped: no go.mod in workspace"}, nil
 	}
-	timeout := v.Timeout
-	if timeout <= 0 {
-		timeout = 5 * time.Minute
+	if failed, ok := goToolchainOK("go-build", "go build"); !ok {
+		return failed, nil
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(runCtx, goBin, "build", "./...")
-	cmd.Dir = workspace
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
-	// Force local toolchain: never let verification trigger a download.
-	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly")
-	if err := cmd.Run(); err != nil {
-		return Result{
-			OK:      false,
-			Checked: []string{"go-build"},
-			Output:  "go build FAILED: " + truncate(security.RedactSecrets(buf.String()), 4000),
-		}, nil
+	timeout := timeoutOr(v.Timeout, 5*time.Minute)
+	out, runErr := runGoCommand(ctx, workspace, timeout, "build", "./...")
+	if runErr != nil && out == "" {
+		out = runErr.Error()
 	}
-	return Result{
-		OK:      true,
-		Checked: []string{"go-build"},
-		Output:  "go build ./... OK" + suffix(truncate(security.RedactSecrets(buf.String()), 1000)),
-	}, nil
+	return goResult("go-build", "go build", out, runErr), nil
 }
 
 func suffix(s string) string {
@@ -133,7 +125,15 @@ func truncate(s string, max int) string {
 	return s[:max] + fmt.Sprintf("\n[truncated %d bytes]", len(s)-max)
 }
 
-// DefaultChain is the v1 verification chain for a workspace.
+// DefaultChain is the verification chain for a Go workspace, cheapest
+// checks first; the chain stops at the first failure. Each step skips
+// honestly when it does not apply (no go.mod / no test files), so the chain
+// is safe to run in non-Go workspaces — where every step skips and the
+// chain overall reports unverified rather than a fabricated pass.
 func DefaultChain() ChainVerifier {
-	return ChainVerifier{GoBuildVerifier{}}
+	return ChainVerifier{
+		GoBuildVerifier{},
+		GoVetVerifier{},
+		GoTestVerifier{},
+	}
 }

@@ -15,6 +15,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,7 +75,7 @@ Usage:
   agent-go doctor [--config agent.json]
   agent-go run --task "..." [--config agent.json] [--provider mock|openai]
                       [--model NAME] [--workspace DIR] [--max-iterations N]
-                      [--json] [--timeout 10m]
+                      [--memory-path PATH] [--json] [--timeout 10m]
 
 Environment:
   AGENT_GO_PROVIDER, AGENT_GO_MODEL, AGENT_GO_BASE_URL, AGENT_GO_WORKSPACE,
@@ -144,6 +145,7 @@ func cmdDoctor(args []string) int {
 	fmt.Printf("workspace:       %s\n", cfg.Workspace)
 	fmt.Printf("max_iterations:  %d\n", cfg.MaxIterations)
 	fmt.Printf("memory_path:     %q\n", cfg.MemoryPath)
+	fmt.Printf("memory backend:  %s\n", memory.BackendName(cfg.MemoryPath))
 	fmt.Printf("api_key:         %s\n", keyStatus())
 
 	ok := true
@@ -173,6 +175,7 @@ func cmdRun(args []string) int {
 	workspaceFlag := fs.String("workspace", "", "override workspace directory")
 	taskFlag := fs.String("task", "", "task for the agent (required)")
 	maxIterFlag := fs.Int("max-iterations", 0, "override max agent iterations")
+	memoryFlag := fs.String("memory-path", "", "override memory path (.json = JSON file, .db/.sqlite = SQLite)")
 	jsonFlag := fs.Bool("json", false, "print the structured result as JSON")
 	timeoutFlag := fs.Duration("timeout", 10*time.Minute, "overall run timeout")
 	if err := fs.Parse(args); err != nil {
@@ -209,6 +212,9 @@ func cmdRun(args []string) int {
 	if *maxIterFlag > 0 {
 		cfg.MaxIterations = *maxIterFlag
 	}
+	if *memoryFlag != "" {
+		cfg.MemoryPath = *memoryFlag
+	}
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "run: %v\n", err)
 		return 1
@@ -238,7 +244,15 @@ func cmdRun(args []string) int {
 
 	var mem memory.Store = memory.NewMemStore()
 	if cfg.MemoryPath != "" {
-		mem = memory.NewJSONFileStore(cfg.MemoryPath)
+		s, err := memory.Open(cfg.MemoryPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "run: open memory store (%s): %v\n", memory.BackendName(cfg.MemoryPath), err)
+			return 1
+		}
+		mem = s
+		if closer, ok := s.(io.Closer); ok {
+			defer closer.Close()
+		}
 	}
 
 	a := &agent.Agent{

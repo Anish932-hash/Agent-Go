@@ -91,3 +91,28 @@ passed; skipped checks say "skipped", absent verifiers say "unverified".
 Noop verifier can never return OK.
 **Consequences:** metrics and memory.md `verified` flags are trustworthy;
 UI must render unverified results distinctly.
+
+## ADR-010 — SQLite driver: mattn/go-sqlite3 (cgo) for now; modernc swap path
+
+**Context:** ADR-005 planned SQLite via the pure-Go `modernc.org/sqlite`
+driver, needing no cgo toolchain. In the Phase 2 dev sandbox that driver is
+unfetchable: `proxy.golang.org`, `modernc.org` and `gitlab.com` are all
+unreachable (egress allowlist), and while `modernc.org/sqlite` itself has an
+official GitHub mirror (`github.com/modernc-org/sqlite`), its
+`modernc.org/libc` dependency does not — verified by direct `git ls-remote`
+probes. `github.com/mattn/go-sqlite3` (cgo, amalgamated SQLite, zero
+transitive Go dependencies) *is* fetchable via `GOPROXY=direct`.
+**Decision:** Use `mattn/go-sqlite3 v1.14.55`, isolated to a single import in
+`internal/memory/sqlite.go` behind the existing `memory.Store` interface
+(backend selected by path suffix in `memory.Open`). Guard the store with
+build tags: the `!cgo` stub (`sqlite_nocgo.go`) makes `CGO_ENABLED=0`
+builds compile and fail gracefully with `ErrSQLiteUnavailable` if SQLite is
+requested, while JSON/in-memory backends keep working. This is an ADR-008
+exception (first external dependency) justified by a concrete need:
+durable, queryable episodic memory without a server.
+**Consequences:** Full builds/tests now need `gcc` (`CGO_ENABLED=1` is the
+default when gcc is present; `make`/`scripts/check.sh` set it explicitly).
+Cross-compiling to a target without a C toolchain still yields a working
+binary minus the SQLite backend. Swapping to the pure-Go driver later is a
+two-line change (driver import + `sqliteDriverName` in `sqlite.go`) plus
+`go.mod` — storage schema and all callers are unaffected.

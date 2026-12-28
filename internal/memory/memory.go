@@ -1,7 +1,7 @@
 // Package memory is the episodic-memory seam: what the agent remembers
 // about past runs. The interface is the contract; storage backends are
-// replaceable (in-memory for tests, JSON file for v1, SQLite next — see
-// research/ARCHITECTURE_DECISIONS.md ADR-005).
+// replaceable (in-memory for tests, JSON file, and SQLite — see store.go
+// for backend selection and research/ARCHITECTURE_DECISIONS.md ADR-005/010).
 package memory
 
 import (

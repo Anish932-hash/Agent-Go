@@ -66,7 +66,7 @@ ground-truth signals (test results) reflects on noise.
 | Kind | Contents | Agent-Go status |
 |---|---|---|
 | Working (context) | Current conversation, tool observations | v1: message list + rune-budget packing (`contextpack`) |
-| Episodic | Past runs: task, answer, tool count, verified? | v1: `memory.Store` (in-memory + JSON file); SQLite next |
+| Episodic | Past runs: task, answer, tool count, verified? | v1: `memory.Store` (in-memory + JSON file). Phase 2: SQLite backend added (ADR-010) |
 | Semantic | Facts about *this* workspace (architecture, conventions) | Later: generated/committed `AGENTS`-style docs, indexed |
 | Procedural | Learned how-tos ("how this repo runs tests") | Later: must be reviewable; never silently self-modifying |
 

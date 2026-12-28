@@ -43,10 +43,17 @@ sources are quoted in Phase 0 docs (see `RESEARCH.md` method note).
   Agent-Go implements only the subset in `internal/brain/openai.go`:
   messages, tools, tool_calls, usage.
 
-## Storage (planned)
+## Storage
 
+- `github.com/mattn/go-sqlite3` v1.14.55 — https://github.com/mattn/go-sqlite3
+  (Phase 2 driver; fetched via `GOPROXY=direct` from GitHub because
+  proxy.golang.org, modernc.org and gitlab.com are unreachable from the
+  dev sandbox. See ADR-010 for why this cgo driver replaced the planned
+  pure-Go driver, and the one-file swap path back.)
 - `modernc.org/sqlite` (pure Go) — https://pkg.go.dev/modernc.org/sqlite
-  (dependency deferred to its phase per ADR-005/008; no code imports it yet)
+  (planned replacement driver once fetchable. Its official GitHub mirror
+  is https://github.com/modernc-org/sqlite, but its `modernc.org/libc`
+  dependency has no GitHub mirror — that is what blocked it here.)
 
 ## Security
 

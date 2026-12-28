@@ -161,28 +161,36 @@ func (WriteFileTool) Run(ctx ToolContext, args json.RawMessage) (string, error) 
 	if info, err := os.Stat(p); err == nil && info.IsDir() {
 		return "", fmt.Errorf("write_file: %q is a directory", a.Path)
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return "", fmt.Errorf("write_file: create parent dirs: %w", err)
-	}
-	// Write atomically via a temp file in the same directory + rename, so a
-	// crashed/interrupted run never leaves a half-written target file.
-	tmp, err := os.CreateTemp(filepath.Dir(p), ".agent-go-*")
-	if err != nil {
-		return "", fmt.Errorf("write_file: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op after a successful rename
-	if _, err := tmp.WriteString(a.Content); err != nil {
-		tmp.Close()
-		return "", fmt.Errorf("write_file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("write_file: %w", err)
-	}
-	if err := os.Rename(tmpName, p); err != nil {
+	if err := writeFileAtomic(p, a.Content); err != nil {
 		return "", fmt.Errorf("write_file: %w", err)
 	}
 	return fmt.Sprintf("wrote %s (%d bytes)", a.Path, len(a.Content)), nil
+}
+
+// writeFileAtomic writes content to absPath (already jail-resolved),
+// creating parent directories as needed. The write is atomic: content lands
+// in a temp file in the same directory and is renamed over the target, so a
+// crashed/interrupted run never leaves a half-written target file. Shared by
+// write_file and edit_file.
+func writeFileAtomic(absPath, content string) error {
+	dir := filepath.Dir(absPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create parent dirs: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ".agent-go-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op after a successful rename
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, absPath)
 }
 
 func decodeArgs(raw json.RawMessage, dst any) error {
@@ -195,11 +203,13 @@ func decodeArgs(raw json.RawMessage, dst any) error {
 	return nil
 }
 
-// DefaultRegistry wires the v1 file tools.
+// DefaultRegistry wires the workspace file tools.
 func DefaultRegistry() *Registry {
 	return NewRegistry().MustRegister(
 		ListFilesTool{},
 		ReadFileTool{},
 		WriteFileTool{},
+		EditFileTool{},
+		SearchFilesTool{},
 	)
 }

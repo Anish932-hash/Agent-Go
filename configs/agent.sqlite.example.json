@@ -1,0 +1,9 @@
+{
+  "provider": "mock",
+  "model": "",
+  "base_url": "https://api.openai.com/v1",
+  "workspace": ".",
+  "max_iterations": 8,
+  "request_timeout_seconds": 120,
+  "memory_path": ".agent-data/memory.db"
+}

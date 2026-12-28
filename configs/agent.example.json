@@ -1,0 +1,23 @@
+{
+  "provider": "mock",
+  "model": "",
+  "base_url": "https://api.openai.com/v1",
+  "workspace": ".",
+  "max_iterations": 8,
+  "request_timeout_seconds": 120,
+  "memory_path": ".agent-data/memory.json",
+  "repo_map_max_runes": 4000,
+  "shell_enabled": false,
+  "shell_allowlist": [],
+  "shell_timeout_seconds": 60,
+  "shell_audit_path": ".agent-data/audit.jsonl",
+  "routing_mode": "single",
+  "strong_model": "",
+  "fast_model": "",
+  "local_model": "",
+  "local_base_url": "",
+  "reflexion_enabled": false,
+  "reflexion_max": 1,
+  "reflexion_repair_iterations": 0,
+  "parallel_tools": 4
+}

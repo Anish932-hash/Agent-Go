@@ -1,0 +1,20 @@
+# Toolchain binaries supplied out-of-band (never commit)
+google_drive/
+*.tar.gz
+*.zip
+
+# Build output
+/bin/
+*.exe
+*.test
+
+# Local agent state / secrets
+.agent-data/
+agent.json
+.env
+*.local.json
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/

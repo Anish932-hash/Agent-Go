@@ -1,0 +1,77 @@
+# Agent-Go Architecture
+
+Model-independent autonomous developer agent in Go. Decisions and rationale:
+`research/ARCHITECTURE_DECISIONS.md`. Research basis: `research/RESEARCH.md`.
+
+## System diagram
+
+```
+                         ┌──────────────────────────────┐
+  task (CLI) ──────────▶ │ agent.Agent (bounded loop)   │
+                         │  plan→brain→tools→observe ↺  │
+                         └──┬───────┬───────┬───────┬───┘
+                            │       │       │       │
+                    brain.Provider  │  memory.Store  verify.Verifier
+                            │       │       │       │
+                     ┌──────▼──┐  tools   ┌▼──────┐ ┌▼───────────────┐
+                     │ Gateway │ Registry│ Mem / │ │ GoBuildVerifier│
+                     │ retry+  │ (jail)  │ JSON  │ │ (go build, no  │
+                     │ fallback│         │ file  │ │  shell)        │
+                     └──────┬──┘         └───────┘ └────────────────┘
+                   ┌────────┴─────────┐
+              MockProvider      OpenAICompatibleProvider
+              (tests/demos)     (any Chat-Completions endpoint)
+```
+
+Trust boundaries: the **model** and **workspace content** are untrusted;
+tools only ever act through `security.Jail`; the host process (CLI) is the
+only thing that touches `go build`, config, and API keys.
+
+## Package map
+
+| Package | Responsibility |
+|---|---|
+| `cmd/agent-go` | CLI: `version`, `providers`, `doctor`, `run`. Flags/env only — never secrets. |
+| `internal/agent` | Cognition loop, events, result/audit records. |
+| `internal/brain` | Provider interface, Gateway (retry/fallback/timeout), Mock + OpenAI-compatible providers. |
+| `internal/tools` | Tool interface + registry; v1 file tools (list/read/write). |
+| `internal/security` | Workspace `Jail` (lexical + symlink containment) and secret redaction. |
+| `internal/memory` | `Store` interface; in-memory and JSON-file episodic stores. SQLite next (ADR-005). |
+| `internal/contextpack` | Context budgeting: keep system + newest, drop oldest, report drops. |
+| `internal/verify` | Independent completion checks (`go build`, honest skip/fail states). |
+| `internal/config` | JSON config file + `AGENT_GO_*` env overrides. Keys never in config. |
+
+## Data flow of a run
+
+1. CLI resolves config (file → env), builds jail at the workspace root.
+2. Agent seeds messages with the task plus labelled recent-episode hints.
+3. Each iteration: pack context to budget → `Gateway.Complete` →
+   either final answer (loop exits) or tool calls dispatched through the
+   registry (errors become tool-role observations).
+4. Loop bounded by `max_iterations` and caller context/timeout.
+5. Verifier runs independently; its verdict sets `verified`.
+6. Episode saved to memory; structured `Result` returned (JSON with `--json`).
+
+## Security model (summary)
+
+Jailed file access · no shell tool in v1 · env-only secrets · redaction on
+all model/log-bound text · size caps on reads/writes · atomic writes ·
+zero external dependencies. Full threat table: `research/RESEARCH.md` §8.
+
+## Roadmap
+
+| Phase | Scope | Gate |
+|---|---|---|
+| **0** | Research + ADRs (this doc set) | Docs reviewed; claims honest |
+| **1** | Compiling minimal runtime (this milestone): gateway, jailed tools, loop, verify, memory, CLI | `go vet` + `go test ./...` + build green offline |
+| **2** | SQLite-backed memory (`modernc.org/sqlite`), richer verifier (tests/lint), more file tools (search/edit) | Eval tasks still pass; storage swap invisible to loop |
+| **3** | Shell tool behind allowlist/timeout/audit (new ADR required); repo context selection | Security review of capability ceiling |
+| **4** | Eval harness with held-out tasks; tune loop/planning/reflection by measurement | Decisions cite eval numbers |
+| **5** | Provider routing tiers (cheap/fast vs. strong models), local-model profiles | Cost/quality data from Phase 4 |
+
+## Non-goals (explicit)
+
+- No fabricated benchmarks or capability claims — ever.
+- No bypassing of the jail/verifier "for convenience"; limitations are
+  surfaced as errors/events.
+- No UI beyond the CLI until the core loop is proven by evals.

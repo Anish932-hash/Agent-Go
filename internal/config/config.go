@@ -1,0 +1,143 @@
+// Package config loads Agent-Go configuration from an optional JSON file
+// plus environment overrides.
+//
+// Secrets are never part of this config: API keys are read from the
+// environment at call time (see APIKey) so they cannot be committed or
+// echoed back in a config dump.
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// Config is the runtime configuration for a single agent run.
+type Config struct {
+	// Provider selects the brain provider: "mock" or "openai".
+	Provider string `json:"provider"`
+	// Model is the provider model name (empty = provider default).
+	Model string `json:"model"`
+	// BaseURL is the API base for OpenAI-compatible providers.
+	BaseURL string `json:"base_url"`
+	// Workspace is the directory tools are jailed to.
+	Workspace string `json:"workspace"`
+	// MaxIterations bounds the agent loop (runaway-loop guard).
+	MaxIterations int `json:"max_iterations"`
+	// RequestTimeoutSeconds bounds a single provider call.
+	RequestTimeoutSeconds int `json:"request_timeout_seconds"`
+	// MemoryPath is where episodic memory is persisted ("" = in-memory only).
+	MemoryPath string `json:"memory_path"`
+}
+
+// Defaults returns the built-in configuration.
+func Defaults() Config {
+	return Config{
+		Provider:              "mock",
+		BaseURL:               "https://api.openai.com/v1",
+		Workspace:             ".",
+		MaxIterations:         8,
+		RequestTimeoutSeconds: 120,
+		MemoryPath:            ".agent-data/memory.json",
+	}
+}
+
+// Load reads path if it exists (a missing file yields defaults), then applies
+// AGENT_GO_* environment overrides.
+func Load(path string) (Config, error) {
+	cfg := Defaults()
+	if path != "" {
+		data, err := os.ReadFile(path)
+		switch {
+		case err == nil:
+			if err := json.Unmarshal(data, &cfg); err != nil {
+				return cfg, fmt.Errorf("config: parse %s: %w", path, err)
+			}
+		case os.IsNotExist(err):
+			// fall through with defaults
+		default:
+			return cfg, fmt.Errorf("config: read %s: %w", path, err)
+		}
+	}
+	if err := cfg.applyEnv(); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
+}
+
+func (c *Config) applyEnv() error {
+	get := func(v string) (string, bool) {
+		s, ok := os.LookupEnv(v)
+		return strings.TrimSpace(s), ok && strings.TrimSpace(s) != ""
+	}
+	if v, ok := get("AGENT_GO_PROVIDER"); ok {
+		c.Provider = v
+	}
+	if v, ok := get("AGENT_GO_MODEL"); ok {
+		c.Model = v
+	}
+	if v, ok := get("AGENT_GO_BASE_URL"); ok {
+		c.BaseURL = v
+	}
+	if v, ok := get("AGENT_GO_WORKSPACE"); ok {
+		c.Workspace = v
+	}
+	if v, ok := get("AGENT_GO_MEMORY_PATH"); ok {
+		c.MemoryPath = v
+	}
+	if v, ok := get("AGENT_GO_MAX_ITERATIONS"); ok {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("config: AGENT_GO_MAX_ITERATIONS=%q: %w", v, err)
+		}
+		c.MaxIterations = n
+	}
+	if v, ok := get("AGENT_GO_REQUEST_TIMEOUT_SECONDS"); ok {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("config: AGENT_GO_REQUEST_TIMEOUT_SECONDS=%q: %w", v, err)
+		}
+		c.RequestTimeoutSeconds = n
+	}
+	return nil
+}
+
+// Validate checks the config for values that would make a run unsafe or
+// useless. It never succeeds silently on a bad workspace.
+func (c Config) Validate() error {
+	switch strings.ToLower(c.Provider) {
+	case "mock", "openai", "openai-compatible":
+	default:
+		return fmt.Errorf("config: unknown provider %q (want mock or openai)", c.Provider)
+	}
+	if c.Workspace == "" {
+		return fmt.Errorf("config: workspace is empty")
+	}
+	if c.MaxIterations < 1 {
+		return fmt.Errorf("config: max_iterations must be >= 1, got %d", c.MaxIterations)
+	}
+	if c.RequestTimeoutSeconds < 1 {
+		c.RequestTimeoutSeconds = 120
+	}
+	return nil
+}
+
+// NormalizedProvider returns the canonical (lowercase) provider name.
+func (c Config) NormalizedProvider() string {
+	p := strings.ToLower(c.Provider)
+	if p == "openai-compatible" {
+		return "openai"
+	}
+	return p
+}
+
+// APIKey returns the provider API key from the environment only.
+// AGENT_GO_API_KEY takes precedence over OPENAI_API_KEY.
+func APIKey() string {
+	if v := strings.TrimSpace(os.Getenv("AGENT_GO_API_KEY")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
+}

@@ -6,11 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/anish932-hash/agent-go/internal/brain"
-	"github.com/anish932-hash/agent-go/internal/config"
 	"github.com/anish932-hash/agent-go/internal/eval"
 )
 
@@ -32,6 +32,11 @@ func cmdEval(args []string) int {
 	maxIterFlag := fs.Int("max-iterations", 0, "override max agent iterations per task")
 	shellFlag := fs.Bool("shell", false, "enable shell for tasks that require it (audited run_command)")
 	shellAllowFlag := fs.String("shell-allowlist", "", "comma-separated extra programs for run_command")
+	routingFlag := fs.String("routing", "", "provider routing: single|phased|local (ADR-013)")
+	fastModelFlag := fs.String("fast-model", "", "fast-tier model (phased routing)")
+	strongModelFlag := fs.String("strong-model", "", "strong-tier model (phased routing)")
+	localModelFlag := fs.String("local-model", "", "local-tier model (local routing; also available as a tier in phased mode)")
+	localBaseFlag := fs.String("local-base-url", "", "local-tier base URL (default: provider base URL)")
 	repoMapFlag := fs.Int("repo-map-runes", -1, "override repo-map budget (-1 = config, 0 = disabled)")
 	keepFlag := fs.Bool("keep-workspaces", false, "keep per-task temp workspaces and report their paths")
 	if err := fs.Parse(args); err != nil {
@@ -60,6 +65,7 @@ func cmdEval(args []string) int {
 			cfg.ShellAllowlist = append(cfg.ShellAllowlist, n)
 		}
 	}
+	applyRoutingOverrides(&cfg, *routingFlag, *fastModelFlag, *strongModelFlag, *localModelFlag, *localBaseFlag)
 	if *repoMapFlag >= 0 {
 		cfg.RepoMapMaxRunes = *repoMapFlag
 	}
@@ -116,8 +122,12 @@ func cmdEval(args []string) int {
 			fmt.Fprintln(os.Stderr, "eval: openai provider requires a model (set --model, AGENT_GO_MODEL, or config model)")
 			return 1
 		}
-		p := brain.NewOpenAICompatibleProvider(cfg.BaseURL, config.APIKey(), cfg.Model)
-		factory = func(eval.Task) (brain.Provider, error) { return p, nil }
+		routed, err := buildOpenAIBrain(cfg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "eval: %v\n", err)
+			return 1
+		}
+		factory = func(eval.Task) (brain.Provider, error) { return routed, nil }
 		providerName = "openai-compatible"
 		modelLabel = cfg.Model
 	default:
@@ -133,6 +143,7 @@ func cmdEval(args []string) int {
 		ShellExtraAllowlist: cfg.ShellAllowlist,
 		MaxIterations:       cfg.MaxIterations,
 		RepoMapMaxRunes:     cfg.RepoMapMaxRunes,
+		RoutingMode:         cfg.NormalizedRouting(),
 		TimeoutPerTask:      *timeoutFlag,
 		KeepWorkspaces:      *keepFlag,
 	})
@@ -178,6 +189,27 @@ func cmdEval(args []string) int {
 	s := report.Summary
 	fmt.Printf("\nSummary: %d passed, %d failed, %d skipped (%d total; pass rate over run tasks: %.0f%%)\n",
 		s.Passed, s.Failed, s.Skipped, s.Total, s.PassRate()*100)
+	tierCalls := map[string]int{}
+	tierIn, tierOut := map[string]int{}, map[string]int{}
+	for _, r := range report.Results {
+		for tier, st := range r.TierStats {
+			tierCalls[tier] += st.Calls
+			tierIn[tier] += st.InputTokens
+			tierOut[tier] += st.OutputTokens
+		}
+	}
+	if len(tierCalls) > 0 {
+		tiers := make([]string, 0, len(tierCalls))
+		for t := range tierCalls {
+			tiers = append(tiers, t)
+		}
+		sort.Strings(tiers)
+		parts := make([]string, 0, len(tiers))
+		for _, t := range tiers {
+			parts = append(parts, fmt.Sprintf("%s: %d calls, %d+%d tok", t, tierCalls[t], tierIn[t], tierOut[t]))
+		}
+		fmt.Printf("Tier usage: %s\n", strings.Join(parts, "; "))
+	}
 	fmt.Printf("Tokens: %d in / %d out   Duration: %s\n",
 		s.InputTokens, s.OutputTokens, (time.Duration(s.DurationMs) * time.Millisecond).Round(time.Millisecond))
 

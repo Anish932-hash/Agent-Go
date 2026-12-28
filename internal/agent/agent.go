@@ -71,6 +71,17 @@ type Result struct {
 	InputTokens  int              `json:"input_tokens,omitempty"`
 	OutputTokens int              `json:"output_tokens,omitempty"`
 	EpisodeID    string           `json:"episode_id,omitempty"`
+	// TierStats records per-tier brain usage when routing is enabled:
+	// calls and provider-reported tokens attributed to the tier that was
+	// requested for that iteration. Absent in single-provider mode.
+	TierStats map[string]TierStat `json:"tier_stats,omitempty"`
+}
+
+// TierStat aggregates measured usage for one routing tier.
+type TierStat struct {
+	Calls        int `json:"calls"`
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
 }
 
 // Agent runs tasks. Zero values are safe where documented.
@@ -89,7 +100,13 @@ type Agent struct {
 	RepoMapMaxRunes int
 	// Audit is passed to tools that require audit logging (run_command).
 	// Required when a shell tool is registered; nil otherwise.
-	Audit   *security.AuditLogger
+	Audit *security.AuditLogger
+	// Routing selects per-iteration request tiering: "" or "single" (no
+	// tiering), "phased" (strong on iteration 1 and after tool errors,
+	// fast otherwise), or "local" (every request tier=local). Tiers only
+	// take effect when Brain routes by Request.Tier (see
+	// brain.TieredProvider); other providers ignore the field.
+	Routing string
 	OnEvent EventFunc
 }
 
@@ -97,6 +114,33 @@ func (a *Agent) emit(typ, msg string) {
 	if a.OnEvent != nil {
 		a.OnEvent(Event{Type: typ, Message: security.RedactSecrets(msg), At: time.Now().UTC()})
 	}
+}
+
+// tierFor decides the routing tier for one iteration (ADR-013). It is a
+// deliberately simple v1 heuristic: "phased" spends the strong tier on
+// task interpretation (iteration 1) and on recovery after tool errors,
+// where reasoning quality matters most, and the fast tier on routine
+// continuations. "local" sends everything to the local profile. Any
+// other value (including "") disables tiering.
+func (a *Agent) tierFor(iter int, prevHadError bool) string {
+	switch strings.ToLower(strings.TrimSpace(a.Routing)) {
+	case "phased":
+		if iter == 1 || prevHadError {
+			return brain.TierStrong
+		}
+		return brain.TierFast
+	case "local":
+		return brain.TierLocal
+	default:
+		return ""
+	}
+}
+
+func tierLabel(tier string) string {
+	if tier == "" {
+		return "default"
+	}
+	return tier
 }
 
 func (a *Agent) maxIter() int {
@@ -144,13 +188,15 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 		maxRunes = contextpack.DefaultMaxRunes
 	}
 	finished := false
+	prevHadError := false
 
 	for iter := 1; iter <= a.maxIter(); iter++ {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
 		res.Iterations = iter
-		a.emit("iteration_start", fmt.Sprintf("iteration %d/%d", iter, a.maxIter()))
+		tier := a.tierFor(iter, prevHadError)
+		a.emit("iteration_start", fmt.Sprintf("iteration %d/%d tier=%s", iter, a.maxIter(), tierLabel(tier)))
 
 		packed, dropped := contextpack.Pack(messages, maxRunes)
 		if dropped > 0 {
@@ -161,6 +207,7 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 			System:   system,
 			Messages: packed,
 			Tools:    toolSpecs,
+			Tier:     tier,
 		})
 		if err != nil {
 			a.emit("error", err.Error())
@@ -169,6 +216,16 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 		res.Model = resp.Model
 		res.InputTokens += resp.InputTokens
 		res.OutputTokens += resp.OutputTokens
+		if tier != "" {
+			if res.TierStats == nil {
+				res.TierStats = map[string]TierStat{}
+			}
+			st := res.TierStats[tier]
+			st.Calls++
+			st.InputTokens += resp.InputTokens
+			st.OutputTokens += resp.OutputTokens
+			res.TierStats[tier] = st
+		}
 
 		if len(resp.ToolCalls) == 0 {
 			res.FinalAnswer = resp.Content
@@ -184,6 +241,7 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 			Role:    brain.RoleAssistant,
 			Content: resp.Content,
 		})
+		hadError := false
 		for _, call := range resp.ToolCalls {
 			rec := ToolCallRecord{
 				Name:      call.Name,
@@ -208,6 +266,7 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 
 			var observation string
 			if callErr != nil {
+				hadError = true
 				rec.Error = security.RedactSecrets(callErr.Error())
 				observation = fmt.Sprintf("ERROR calling %s: %s", call.Name, callErr.Error())
 				a.emit("tool_result", observation)
@@ -223,6 +282,7 @@ func (a *Agent) Run(ctx context.Context, task string) (Result, error) {
 				ToolCallID: call.ID,
 			})
 		}
+		prevHadError = hadError
 	}
 
 	if !finished {

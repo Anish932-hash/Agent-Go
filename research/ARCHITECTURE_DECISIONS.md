@@ -203,3 +203,55 @@ shell on/off, provider/model) can now be A/B-measured in live mode
 instead of argued. Mock-mode scores must never be quoted as capability
 (the CLI banners this). Any live numbers recorded anywhere must name
 provider+model, task-set ids, shell/repo-map settings, and date.
+
+## ADR-013: Provider routing tiers (strong/fast/local)
+
+**Status:** Accepted (implemented in Phase 5).
+
+**Context.** A single model profile for every call wastes expensive
+reasoning capacity on routine continuation steps, and offers no path to
+fully local/offline operation behind a local OpenAI-compatible endpoint
+(e.g. Ollama). The eval harness (ADR-012) should be able to measure
+tiered vs single routing before any quality claims are made.
+
+**Decision.**
+
+- `brain.TieredProvider` routes `Request.Tier` ("strong", "fast",
+  "local"; normalized case-insensitively) to per-tier providers and falls
+  back to the default provider for unconfigured tiers or (when
+  `FallbackToDefault`) for tier-provider errors. It implements the same
+  `Provider` interface and composes with `Gateway` retries.
+- Agent selection policy (bounded, deliberately simple — see
+  `Agent.tierFor`):
+  - `single` (default): tier "" — behavior identical to pre-Phase-5.
+  - `phased`: iteration 1 and the iteration after a tool error → strong;
+    routine continuations → fast. Rationale: planning and error recovery
+    are where model quality matters most; continuing a working plan is
+    cheaper on a fast model. This is a hypothesis to be measured by the
+    eval harness, not an asserted result.
+  - `local`: every request → local.
+- Usage is attributed per tier as reported by providers (calls,
+  input/output tokens copied from responses) in `Result.TierStats` and
+  the eval report; no costs are estimated (no pricing table) and no
+  quality numbers are claimed without live runs.
+- Config: `routing_mode` (default `single`), `strong_model`,
+  `fast_model`, `local_model`, `local_base_url` (falls back to
+  `base_url`), env overrides `AGENT_GO_*`. Validation: `phased` with the
+  openai provider requires `model|strong_model` and `model|fast_model`;
+  `local` requires `local_model|model`. Mock mode ignores tier *models*
+  but still exercises tier *selection* via scripts.
+- `--routing/--fast-model/--strong-model/--local-model/--local-base-url`
+  flags on `run` and `eval`; `doctor` prints the routing line.
+
+**Consequences.** One new provider wrapper, one optional `Tier` field,
+measured per-tier usage in eval. Unmeasured risk: whether phased routing
+preserves task success at lower cost — the harness now records the data
+needed, but no live-model A/B has been run (no API key/egress in the
+sandbox), so the policy remains a stated hypothesis until measured.
+
+**Alternatives considered.**
+
+- Router LLM classifying each step: extra call per step, non-deterministic,
+  harder to measure. Deferred.
+- Tool-name-based routing (e.g. strong only for writes): plausible v2;
+  the iteration/error signal is the safest v1 heuristic.

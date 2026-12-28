@@ -55,6 +55,9 @@ type Request struct {
 	Model       string     `json:"model,omitempty"`
 	Temperature float64    `json:"temperature,omitempty"`
 	MaxTokens   int        `json:"max_tokens,omitempty"`
+	// Tier optionally tags this request for tier-aware providers
+	// (see TieredProvider); empty means the provider's default route.
+	Tier string `json:"tier,omitempty"`
 }
 
 // Response is a provider-neutral completion response. A response is either

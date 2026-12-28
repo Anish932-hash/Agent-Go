@@ -8,7 +8,8 @@ independent verification, and security controls throughout.
 > **Status:** Phase 0 (research + architecture), Phase 1 (compiling minimal
 > runtime), Phase 2 (SQLite memory; build+vet+test verification; search/edit
 > tools), Phase 3 (opt-in audited `run_command` shell tool; repo-map
-> context), and Phase 4 (held-out eval harness) complete. One external Go
+> context), Phase 4 (held-out eval harness), and Phase 5 (provider
+> routing tiers, ADR-013) complete. One external Go
 > dependency (the SQLite driver, ADR-010) — everything else is standard
 > library. See `DEVELOPMENT_LOG.md` and `ARCHITECTURE.md`.
 
@@ -64,6 +65,17 @@ mode (`--provider openai --model NAME`, needs an API key + network) is how
 real scores are measured. No currency costs are reported: there is no
 pricing table in this repo, and none will be invented.
 
+Provider routing tiers (Phase 5, ADR-013): `run`/`eval` accept
+`--routing single|phased|local` plus `--strong-model`, `--fast-model`,
+`--local-model`, `--local-base-url` (or `AGENT_GO_*` env). In `phased`
+mode the first iteration and the iteration after a tool error use the
+strong model; routine continuations use the fast model. In `local` mode
+every request goes to the local endpoint (e.g. Ollama). Per-tier calls
+and tokens are reported by `eval` (`Tier usage:` line, `tier_stats` in
+the JSON report) — copied from provider responses, never estimated.
+Whether phased routing preserves task success at lower cost is a
+hypothesis the harness can now measure; no live A/B results exist yet.
+
 ## How it works
 
 ```
@@ -79,7 +91,7 @@ Design documents:
 - `research/RESEARCH.md` — Phase 0 research (landscape, memory, context, security)
 - `research/ALGORITHM_COMPARISON.md` — loop strategies compared; bounded ReAct chosen
 - `research/COMPILER_COMPARISON.md` — Go vs Rust/Python/TS; why Go
-- `research/ARCHITECTURE_DECISIONS.md` — ADRs 001–009
+- `research/ARCHITECTURE_DECISIONS.md` — ADRs 001–013
 - `research/SOURCES.md` — sources incl. toolchain checksum verification
 
 ## Security model
@@ -113,7 +125,7 @@ instead of failing to compile.
 ## Roadmap
 
 Phase 2 (done): SQLite memory, build+vet+test verification, search/edit
-tools. Phase 3 (done): audited allowlisted shell tool + repo-map context. Phase 4 (done): held-out eval harness (`agent-go eval`, mock oracle + live modes). Phase 5: model tier routing. Details in `ARCHITECTURE.md`.
+tools. Phase 3 (done): audited allowlisted shell tool + repo-map context. Phase 4 (done): held-out eval harness (`agent-go eval`, mock oracle + live modes). Phase 5 (done): provider routing tiers (strong/fast/local). Details in `ARCHITECTURE.md`.
 
 ## Limitations (honest list)
 

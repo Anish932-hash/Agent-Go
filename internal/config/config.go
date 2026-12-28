@@ -46,6 +46,20 @@ type Config struct {
 	// (JSONL). Required when ShellEnabled; relative paths resolve under
 	// the workspace.
 	ShellAuditPath string `json:"shell_audit_path"`
+	// RoutingMode selects provider tier routing: "single" (default, one
+	// provider for everything), "phased" (strong tier for planning and
+	// error recovery, fast tier otherwise), or "local" (all requests to
+	// the local profile with hosted fallback). See ADR-013.
+	RoutingMode string `json:"routing_mode"`
+	// FastModel and StrongModel name the phased-routing tier models
+	// (empty falls back to Model).
+	FastModel   string `json:"fast_model"`
+	StrongModel string `json:"strong_model"`
+	// LocalModel and LocalBaseURL define the local-model profile
+	// (e.g. Ollama at http://localhost:11434/v1). Empty LocalBaseURL
+	// falls back to BaseURL.
+	LocalModel   string `json:"local_model"`
+	LocalBaseURL string `json:"local_base_url"`
 }
 
 // Defaults returns the built-in configuration.
@@ -60,6 +74,7 @@ func Defaults() Config {
 		RepoMapMaxRunes:       4000,
 		ShellTimeoutSeconds:   60,
 		ShellAuditPath:        ".agent-data/audit.jsonl",
+		RoutingMode:           "single",
 	}
 }
 
@@ -152,6 +167,21 @@ func (c *Config) applyEnv() error {
 	if v, ok := get("AGENT_GO_SHELL_AUDIT_PATH"); ok {
 		c.ShellAuditPath = v
 	}
+	if v, ok := get("AGENT_GO_ROUTING_MODE"); ok {
+		c.RoutingMode = v
+	}
+	if v, ok := get("AGENT_GO_FAST_MODEL"); ok {
+		c.FastModel = v
+	}
+	if v, ok := get("AGENT_GO_STRONG_MODEL"); ok {
+		c.StrongModel = v
+	}
+	if v, ok := get("AGENT_GO_LOCAL_MODEL"); ok {
+		c.LocalModel = v
+	}
+	if v, ok := get("AGENT_GO_LOCAL_BASE_URL"); ok {
+		c.LocalBaseURL = v
+	}
 	return nil
 }
 
@@ -183,6 +213,24 @@ func (c Config) Validate() error {
 	if c.ShellEnabled && c.ShellAuditPath == "" {
 		return fmt.Errorf("config: shell_enabled requires shell_audit_path (run_command audit logging is mandatory)")
 	}
+	switch c.NormalizedRouting() {
+	case "single":
+	case "phased":
+		if c.NormalizedProvider() == "openai" {
+			if c.Model == "" && c.StrongModel == "" {
+				return fmt.Errorf("config: routing_mode=phased requires model or strong_model")
+			}
+			if c.Model == "" && c.FastModel == "" {
+				return fmt.Errorf("config: routing_mode=phased requires model or fast_model")
+			}
+		}
+	case "local":
+		if c.NormalizedProvider() == "openai" && c.Model == "" && c.LocalModel == "" {
+			return fmt.Errorf("config: routing_mode=local requires local_model or model")
+		}
+	default:
+		return fmt.Errorf("config: unknown routing_mode %q (want single, phased, or local)", c.RoutingMode)
+	}
 	if c.RequestTimeoutSeconds < 1 {
 		c.RequestTimeoutSeconds = 120
 	}
@@ -196,6 +244,22 @@ func (c Config) NormalizedProvider() string {
 		return "openai"
 	}
 	return p
+}
+
+// NormalizedRouting returns the canonical routing mode: "single" (the
+// default when unset), "phased", or "local". Unknown values are returned
+// lowercased so Validate can reject them by name.
+func (c Config) NormalizedRouting() string {
+	switch strings.ToLower(strings.TrimSpace(c.RoutingMode)) {
+	case "", "single":
+		return "single"
+	case "phased":
+		return "phased"
+	case "local":
+		return "local"
+	default:
+		return strings.ToLower(strings.TrimSpace(c.RoutingMode))
+	}
 }
 
 // APIKey returns the provider API key from the environment only.

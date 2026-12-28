@@ -262,3 +262,32 @@ failing; unknown expectation type fails honestly; parse validation rejects
 One environmental note: with `go` absent from PATH the same runs fail
 command expectations + verification honestly (toolchain-not-found) — the
 harness measures the environment it is given, it does not hide it.
+
+## 2026-12-28 — Phase 5: provider routing tiers (ADR-013)
+
+- `brain.TieredProvider`: routes `Request.Tier` (strong/fast/local,
+  normalized) to per-tier providers; unconfigured tiers and (with
+  `FallbackToDefault`) tier errors fall back to the default provider.
+- Agent policy (`Agent.Routing`, `tierFor`): `phased` = strong on
+  iteration 1 and after tool-error iterations, fast otherwise; `local`
+  = local every request; `single`/empty = pre-Phase-5 behavior. Per-tier
+  calls/input/output tokens recorded in `Result.TierStats` (copied from
+  provider responses) — never estimated, no currency costs.
+- Config: `routing_mode` (default `single`), `strong_model`,
+  `fast_model`, `local_model`, `local_base_url` + `AGENT_GO_*` env;
+  validation for openai phased/local model requirements; mock ignores
+  tier models but exercises tier selection. CLI: `--routing`,
+  `--strong-model`, `--fast-model`, `--local-model`, `--local-base-url`
+  on `run` and `eval`; `doctor` prints the routing line; `eval` prints
+  a `Tier usage:` summary and records `tier_stats` in the JSON report.
+- Verified: 17 new tests (tiered routing/fallback/name, agent phased
+  policy incl. error-recovery→strong and token attribution, local mode,
+  single-mode no-stats, config env/validation, CLI builder incl. local
+  base URL, eval phased A/B surface + CLI exit code). Full suites:
+  **136 tests pass CGO=1 / 132 CGO=0**; `go vet` clean both modes;
+  `scripts/check.sh` green incl. phased-routing eval smoke.
+- Honesty note: mock-oracle tier numbers measure harness wiring only
+  (scripted responses report zero tokens). Whether phased routing
+  preserves success at lower cost needs live A/B eval runs; none have
+  been run (no API key/egress in sandbox) and no quality/cost claims
+  are made.

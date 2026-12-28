@@ -38,6 +38,9 @@ type Options struct {
 	MaxIterations int
 	// RepoMapMaxRunes is forwarded to the agent (0 disables repo map).
 	RepoMapMaxRunes int
+	// RoutingMode is forwarded to the agent ("", "single", "phased",
+	// "local") for tier A/B measurement via TaskResult.TierStats.
+	RoutingMode string
 	// TimeoutPerTask bounds one whole task episode (<=0 means 5m).
 	TimeoutPerTask time.Duration
 	// KeepWorkspaces retains temp workspaces after the run and records
@@ -72,10 +75,13 @@ type TaskResult struct {
 	InputTokens  int                 `json:"input_tokens,omitempty"`
 	OutputTokens int                 `json:"output_tokens,omitempty"`
 	DurationMs   int64               `json:"duration_ms"`
-	FinalAnswer  string              `json:"final_answer,omitempty"`
-	SetupError   string              `json:"setup_error,omitempty"`
-	RunError     string              `json:"run_error,omitempty"`
-	Workspace    string              `json:"workspace,omitempty"`
+	// TierStats is per-tier measured usage copied from the agent result
+	// (empty in single-provider mode) — the routing A/B surface.
+	TierStats   map[string]agent.TierStat `json:"tier_stats,omitempty"`
+	FinalAnswer string                    `json:"final_answer,omitempty"`
+	SetupError  string                    `json:"setup_error,omitempty"`
+	RunError    string                    `json:"run_error,omitempty"`
+	Workspace   string                    `json:"workspace,omitempty"`
 }
 
 // Summary aggregates a Report. PassRateRun is passed/(passed+failed),
@@ -254,6 +260,7 @@ func runOne(ctx context.Context, task Task, opts Options) (res TaskResult) {
 		Verifier:        verify.DefaultChain(),
 		MaxIterations:   opts.MaxIterations,
 		RepoMapMaxRunes: opts.RepoMapMaxRunes,
+		Routing:         opts.RoutingMode,
 		Audit:           auditLog,
 	}
 	agentRes, runErr := a.Run(taskCtx, task.Prompt)
@@ -264,6 +271,7 @@ func runOne(ctx context.Context, task Task, opts Options) (res TaskResult) {
 	res.InputTokens = agentRes.InputTokens
 	res.OutputTokens = agentRes.OutputTokens
 	res.FinalAnswer = truncateRunes(agentRes.FinalAnswer, 1000)
+	res.TierStats = agentRes.TierStats
 	if runErr != nil {
 		res.RunError = runErr.Error()
 	}

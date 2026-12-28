@@ -79,7 +79,7 @@ Usage:
                       [--shell] [--json-out FILE]
   agent-go run --task "..." [--config agent.json] [--provider mock|openai]
                       [--model NAME] [--workspace DIR] [--max-iterations N]
-                      [--memory-path PATH] [--shell] [--shell-allowlist LIST]
+                      [--memory-path PATH] [--shell] [--shell-allowlist LIST] [--routing MODE]
                       [--json] [--timeout 10m]
 
 Environment:
@@ -87,7 +87,9 @@ Environment:
   AGENT_GO_MAX_ITERATIONS, AGENT_GO_MEMORY_PATH,
   AGENT_GO_REQUEST_TIMEOUT_SECONDS, AGENT_GO_REPO_MAP_MAX_RUNES,
   AGENT_GO_SHELL_ENABLED, AGENT_GO_SHELL_ALLOWLIST, AGENT_GO_SHELL_TIMEOUT_SECONDS,
-  AGENT_GO_SHELL_AUDIT_PATH, AGENT_GO_API_KEY (or OPENAI_API_KEY)
+  AGENT_GO_SHELL_AUDIT_PATH, AGENT_GO_ROUTING_MODE,
+  AGENT_GO_FAST_MODEL, AGENT_GO_STRONG_MODEL, AGENT_GO_LOCAL_MODEL,
+  AGENT_GO_LOCAL_BASE_URL, AGENT_GO_API_KEY (or OPENAI_API_KEY)
 
 Examples:
   agent-go run --provider mock --task "say hello"
@@ -155,6 +157,7 @@ func cmdDoctor(args []string) int {
 	fmt.Printf("memory backend:  %s\n", memory.BackendName(cfg.MemoryPath))
 	fmt.Printf("repo_map_runes:  %d\n", cfg.RepoMapMaxRunes)
 	fmt.Printf("shell tool:      enabled=%v allowlist=%q timeout=%ds audit=%q\n", cfg.ShellEnabled, cfg.ShellAllowlist, cfg.ShellTimeoutSeconds, cfg.ShellAuditPath)
+	fmt.Printf("routing:         %s fast=%q strong=%q local=%q local_base=%q\n", cfg.NormalizedRouting(), cfg.FastModel, cfg.StrongModel, cfg.LocalModel, cfg.LocalBaseURL)
 	fmt.Printf("api_key:         %s\n", keyStatus())
 
 	ok := true
@@ -208,6 +211,77 @@ func openAuditLogger(cfg config.Config, jail *security.Jail) *security.AuditLogg
 	return security.NewAuditLogger(p)
 }
 
+// applyRoutingOverrides applies non-empty routing flag values to cfg.
+func applyRoutingOverrides(cfg *config.Config, routingMode, fastModel, strongModel, localModel, localBaseURL string) {
+	if routingMode != "" {
+		cfg.RoutingMode = routingMode
+	}
+	if fastModel != "" {
+		cfg.FastModel = fastModel
+	}
+	if strongModel != "" {
+		cfg.StrongModel = strongModel
+	}
+	if localModel != "" {
+		cfg.LocalModel = localModel
+	}
+	if localBaseURL != "" {
+		cfg.LocalBaseURL = localBaseURL
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// buildOpenAIBrain constructs the OpenAI-compatible brain for cfg: a single
+// retry Gateway in single mode, or a TieredProvider of per-tier Gateways
+// in phased/local routing modes (ADR-013). Tier providers fall back to the
+// default provider on error when routing is active.
+func buildOpenAIBrain(cfg config.Config) (brain.Provider, error) {
+	timeout := time.Duration(cfg.RequestTimeoutSeconds) * time.Second
+	mk := func(baseURL, model string) brain.Provider {
+		gw := brain.NewGateway(brain.NewOpenAICompatibleProvider(baseURL, config.APIKey(), model))
+		gw.Timeout = timeout
+		return gw
+	}
+	def := mk(cfg.BaseURL, cfg.Model)
+	switch cfg.NormalizedRouting() {
+	case "single":
+		return def, nil
+	case "phased":
+		strongModel := firstNonEmpty(cfg.StrongModel, cfg.Model)
+		fastModel := firstNonEmpty(cfg.FastModel, cfg.Model)
+		if strongModel == "" || fastModel == "" {
+			return nil, fmt.Errorf("routing_mode=phased requires model and/or strong_model/fast_model")
+		}
+		tiers := map[string]brain.Provider{
+			brain.TierStrong: mk(cfg.BaseURL, strongModel),
+			brain.TierFast:   mk(cfg.BaseURL, fastModel),
+		}
+		if cfg.LocalModel != "" {
+			tiers[brain.TierLocal] = mk(firstNonEmpty(cfg.LocalBaseURL, cfg.BaseURL), cfg.LocalModel)
+		}
+		return &brain.TieredProvider{Tiers: tiers, Default: def, FallbackToDefault: true}, nil
+	case "local":
+		localModel := firstNonEmpty(cfg.LocalModel, cfg.Model)
+		if localModel == "" {
+			return nil, fmt.Errorf("routing_mode=local requires local_model or model")
+		}
+		tiers := map[string]brain.Provider{
+			brain.TierLocal: mk(firstNonEmpty(cfg.LocalBaseURL, cfg.BaseURL), localModel),
+		}
+		return &brain.TieredProvider{Tiers: tiers, Default: def, FallbackToDefault: true}, nil
+	default:
+		return nil, fmt.Errorf("unknown routing_mode %q (want single, phased, or local)", cfg.RoutingMode)
+	}
+}
+
 func cmdRun(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "path to config JSON (default: env/defaults)")
@@ -219,6 +293,11 @@ func cmdRun(args []string) int {
 	memoryFlag := fs.String("memory-path", "", "override memory path (.json = JSON file, .db/.sqlite = SQLite)")
 	shellFlag := fs.Bool("shell", false, "enable the audited, allowlisted run_command tool (ADR-011)")
 	shellAllowFlag := fs.String("shell-allowlist", "", "comma-separated extra programs for run_command, e.g. make,echo")
+	routingFlag := fs.String("routing", "", "provider routing: single|phased|local (ADR-013)")
+	fastModelFlag := fs.String("fast-model", "", "fast-tier model (phased routing)")
+	strongModelFlag := fs.String("strong-model", "", "strong-tier model (phased routing)")
+	localModelFlag := fs.String("local-model", "", "local-tier model (local routing; also available as a tier in phased mode)")
+	localBaseFlag := fs.String("local-base-url", "", "local-tier base URL (default: provider base URL)")
 	jsonFlag := fs.Bool("json", false, "print the structured result as JSON")
 	timeoutFlag := fs.Duration("timeout", 10*time.Minute, "overall run timeout")
 	if err := fs.Parse(args); err != nil {
@@ -266,6 +345,7 @@ func cmdRun(args []string) int {
 			cfg.ShellAllowlist = append(cfg.ShellAllowlist, n)
 		}
 	}
+	applyRoutingOverrides(&cfg, *routingFlag, *fastModelFlag, *strongModelFlag, *localModelFlag, *localBaseFlag)
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "run: %v\n", err)
 		return 1
@@ -282,16 +362,22 @@ func cmdRun(args []string) int {
 	case "mock":
 		// Deterministic demo brain: answers once, uses no tools. Tests and
 		// wiring can inject a scripted mock via the library API instead.
-		provider = brain.NewMockEcho(fmt.Sprintf("mock provider acknowledged task: %s", task))
+		// Routing tiers are ignored in mock mode (single scripted brain);
+		// tier *selection* is still exercised by the eval harness scripts.
+		gw := brain.NewGateway(brain.NewMockEcho(fmt.Sprintf("mock provider acknowledged task: %s", task)))
+		gw.Timeout = time.Duration(cfg.RequestTimeoutSeconds) * time.Second
+		provider = gw
 	case "openai":
-		provider = brain.NewOpenAICompatibleProvider(cfg.BaseURL, config.APIKey(), cfg.Model)
+		routed, err := buildOpenAIBrain(cfg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "run: %v\n", err)
+			return 1
+		}
+		provider = routed
 	default:
 		fmt.Fprintf(os.Stderr, "run: unknown provider %q\n", cfg.Provider)
 		return 1
 	}
-
-	gw := brain.NewGateway(provider)
-	gw.Timeout = time.Duration(cfg.RequestTimeoutSeconds) * time.Second
 
 	var mem memory.Store = memory.NewMemStore()
 	if cfg.MemoryPath != "" {
@@ -313,7 +399,8 @@ func cmdRun(args []string) int {
 	}
 
 	a := &agent.Agent{
-		Brain:           gw,
+		Brain:           provider,
+		Routing:         cfg.NormalizedRouting(),
 		Tools:           registry,
 		Jail:            jail,
 		Audit:           openAuditLogger(cfg, jail),

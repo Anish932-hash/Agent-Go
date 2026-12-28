@@ -176,6 +176,16 @@ live evals and citing those numbers; mock-mode runs validate harness wiring
 only. No live-model numbers have been recorded yet (no provider access in
 the dev sandbox), so no quality claims are made.
 
+**Phase 5 update (2026-12-28):** question 4's routing hypothesis now has
+harness support (ADR-013): `brain.TieredProvider` (strong/fast/local),
+deterministic agent policy (phased: first iteration and post-tool-error →
+strong, routine continuations → fast; all-local mode), and per-tier
+measured calls/tokens in `agent-go eval` reports. An LLM-based step
+router remains a deferred alternative. Whether phased routing preserves
+success at lower cost is still unmeasured — it needs live A/B runs
+(`agent-go eval --provider openai --routing phased --strong-model …
+--fast-model …`), and no live numbers exist in this repo yet.
+
 ## 11. Phase 0 conclusions
 
 1. Build the boring core exceptionally well: gateway, jailed tools,

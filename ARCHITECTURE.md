@@ -70,7 +70,21 @@ one external dependency (SQLite driver, ADR-010). Full threat table:
 | **2** ✅ done | SQLite-backed memory, richer verifier (build+vet+test), search/edit tools | Done 2026-12-28 — 52 tests pass in cgo and non-cgo builds; loop unchanged by storage swap |
 | **3** ✅ done | Audited allowlisted shell tool (`run_command`, ADR-011, opt-in); repo-map context selection | Done 2026-12-28 — deny/allow/audit/timeout/cap tests; audit mandatory, fail-closed without logger |
 | **4** ✅ done | Eval harness with held-out tasks (`agent-go eval`); expectations scored host-side | Done 2026-12-28 — mock-oracle suite green in CI; live-mode numbers pending provider access (none fabricated) |
-| **5** | Provider routing tiers (cheap/fast vs. strong models), local-model profiles | Cost/quality data from Phase 4 |
+| **5** ✅ done | Provider routing tiers (strong/fast/local, ADR-013): deterministic tier selection, per-tier measured usage in eval | Done 2026-12-28 — tiered provider + agent policy + eval A/B surface tested; live-model A/B pending provider access (none fabricated) |
+
+## Provider routing tiers (ADR-013)
+
+`brain.TieredProvider` sits behind the same `Provider` interface and
+routes `Request.Tier` (`strong`/`fast`/`local`) to per-tier providers,
+falling back to the default provider when a tier is unconfigured or
+errors. The agent selects tiers deterministically: in `phased` mode,
+iteration 1 and the iteration after a tool error use `strong`, routine
+continuations use `fast`; in `local` mode every request uses `local`;
+`single` (default) is unchanged behavior. Per-tier calls and
+input/output tokens (copied from provider responses, never estimated)
+are recorded in `Result.TierStats` and surfaced by `agent-go eval` for
+A/B runs. Whether phased routing preserves success at lower cost is an
+open, measurable hypothesis — no live-model A/B has been run yet.
 
 ## Non-goals (explicit)
 

@@ -10,5 +10,10 @@
   "shell_enabled": false,
   "shell_allowlist": [],
   "shell_timeout_seconds": 60,
-  "shell_audit_path": ".agent-data/audit.jsonl"
+  "shell_audit_path": ".agent-data/audit.jsonl",
+  "routing_mode": "single",
+  "strong_model": "",
+  "fast_model": "",
+  "local_model": "",
+  "local_base_url": ""
 }
